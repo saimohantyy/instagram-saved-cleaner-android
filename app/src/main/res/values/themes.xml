@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.ISC" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111827</item>
+        <item name="android:statusBarColor">#111827</item>
+        <item name="android:navigationBarColor">#111827</item>
+        <item name="android:colorAccent">#DC2743</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="android:textColorSecondary">#9CA3AF</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

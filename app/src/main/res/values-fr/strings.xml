@@ -1,0 +1,26 @@
+<resources>
+    <string name="store_title">Instagram Saved Cleaner – Retirer les enregistrements en masse</string>
+    <string name="app_description">Retirez en masse vos publications et collections Instagram enregistrées, en sécurité. Gratuit, sans mot de passe.</string>
+    <string name="select">Sélectionner</string>
+    <string name="automation_mode">Automation Mode</string>
+    <string name="visual_explorer">Visual Explorer</string>
+    <string name="choose_collection">Choisir une collection</string>
+    <string name="all_posts">Toutes les publications</string>
+    <string name="start_unsaving">Commencer le retrait</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Reprendre</string>
+    <string name="cancel">Annuler</string>
+    <string name="safe_mode">Safe Mode (1,2 s de délai - Recommandé)</string>
+    <string name="how_it_works">Comment ça marche</string>
+    <string name="loading_collections">Chargement des collections...</string>
+    <string name="tab_not_detected">Onglet Instagram non détecté.</string>
+    <string name="select_all">Tout sélectionner</string>
+    <string name="unsave_selected">Retirer la sélection</string>
+    <string name="back_to_grid">Retour à la grille</string>
+    <string name="all_collections">Toutes les collections</string>
+    <string name="rating_title">%1$d publications enregistrées retirées.</string>
+    <string name="rating_body">Si cela vous a fait gagner du temps, un avis honnête sur le Chrome Web Store aide d\'autres personnes à le trouver. Bon ou mauvais, je les lis tous.</string>
+    <string name="rating_rate">Noter sur le Web Store</string>
+    <string name="rating_feedback">Envoyer un retour</string>
+    <string name="rating_dismiss">Pas maintenant</string>
+</resources>

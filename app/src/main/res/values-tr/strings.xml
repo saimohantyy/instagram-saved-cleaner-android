@@ -1,0 +1,26 @@
+<resources>
+    <string name="store_title">Instagram Saved Cleaner – Kaydedilen gönderileri toplu kaldır</string>
+    <string name="app_description">Instagram\'da kaydedilen gönderileri ve koleksiyonları güvenle toplu kaldırın. Ücretsiz, şifresiz, hesap dostu hız.</string>
+    <string name="select">Seç</string>
+    <string name="automation_mode">Automation Mode</string>
+    <string name="visual_explorer">Visual Explorer</string>
+    <string name="choose_collection">Koleksiyon seçin</string>
+    <string name="all_posts">Tüm gönderiler</string>
+    <string name="start_unsaving">Kaldırmaya başla</string>
+    <string name="pause">Duraklat</string>
+    <string name="resume">Devam et</string>
+    <string name="cancel">İptal</string>
+    <string name="safe_mode">Safe Mode (1,2 sn aralık - Önerilen)</string>
+    <string name="how_it_works">Nasıl çalışır</string>
+    <string name="loading_collections">Koleksiyonlar yükleniyor...</string>
+    <string name="tab_not_detected">Instagram sekmesi algılanamadı.</string>
+    <string name="select_all">Tümünü seç</string>
+    <string name="unsave_selected">Seçilenleri kaldır</string>
+    <string name="back_to_grid">Izgaraya dön</string>
+    <string name="all_collections">Tüm koleksiyonlar</string>
+    <string name="rating_title">%1$d kaydedilen gönderi kaldırıldı.</string>
+    <string name="rating_body">Zaman kazandırdıysa, Chrome Web Store\'da dürüst bir puan başkalarının aracı bulmasına yardım eder. İyi ya da kötü, hepsini okuyorum.</string>
+    <string name="rating_rate">Web Store\'da puan ver</string>
+    <string name="rating_feedback">Geri bildirim gönder</string>
+    <string name="rating_dismiss">Şimdi değil</string>
+</resources>

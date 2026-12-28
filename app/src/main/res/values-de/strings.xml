@@ -1,0 +1,26 @@
+<resources>
+    <string name="store_title">Instagram Saved Cleaner – Gespeicherte Beiträge massenhaft entfernen</string>
+    <string name="app_description">Entferne gespeicherte Instagram-Beiträge und Sammlungen sicher in großen Mengen. Kostenlos, ohne Passwort.</string>
+    <string name="select">Auswählen</string>
+    <string name="automation_mode">Automation Mode</string>
+    <string name="visual_explorer">Visual Explorer</string>
+    <string name="choose_collection">Sammlung wählen</string>
+    <string name="all_posts">Alle Beiträge</string>
+    <string name="start_unsaving">Entfernen starten</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Weiter</string>
+    <string name="cancel">Abbrechen</string>
+    <string name="safe_mode">Safe Mode (1,2 s Verzögerung - Empfohlen)</string>
+    <string name="how_it_works">So funktioniert es</string>
+    <string name="loading_collections">Sammlungen werden geladen...</string>
+    <string name="tab_not_detected">Instagram-Tab nicht erkannt.</string>
+    <string name="select_all">Alle auswählen</string>
+    <string name="unsave_selected">Ausgewählte entfernen</string>
+    <string name="back_to_grid">Zurück zum Raster</string>
+    <string name="all_collections">Alle Sammlungen</string>
+    <string name="rating_title">%1$d gespeicherte Beiträge entfernt.</string>
+    <string name="rating_body">Wenn dir das Zeit gespart hat, hilft eine ehrliche Bewertung im Chrome Web Store anderen, es zu finden. Gut oder schlecht, ich lese jede.</string>
+    <string name="rating_rate">Im Web Store bewerten</string>
+    <string name="rating_feedback">Feedback senden</string>
+    <string name="rating_dismiss">Nicht jetzt</string>
+</resources>

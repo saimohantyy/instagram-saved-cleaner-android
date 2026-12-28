@@ -1,0 +1,26 @@
+<resources>
+    <string name="store_title">Instagram Saved Cleaner – Массовая отмена сохранений</string>
+    <string name="app_description">Массово убирайте сохранённые публикации и подборки Instagram безопасно. Бесплатно, без пароля.</string>
+    <string name="select">Выбрать</string>
+    <string name="automation_mode">Automation Mode</string>
+    <string name="visual_explorer">Visual Explorer</string>
+    <string name="choose_collection">Выберите подборку</string>
+    <string name="all_posts">Все публикации</string>
+    <string name="start_unsaving">Начать убирать</string>
+    <string name="pause">Пауза</string>
+    <string name="resume">Продолжить</string>
+    <string name="cancel">Отмена</string>
+    <string name="safe_mode">Safe Mode (задержка 1,2 с - Рекомендуется)</string>
+    <string name="how_it_works">Как это работает</string>
+    <string name="loading_collections">Загрузка подборок...</string>
+    <string name="tab_not_detected">Вкладка Instagram не найдена.</string>
+    <string name="select_all">Выбрать всё</string>
+    <string name="unsave_selected">Убрать выбранные</string>
+    <string name="back_to_grid">Назад к сетке</string>
+    <string name="all_collections">Все подборки</string>
+    <string name="rating_title">Убрано сохранённых публикаций: %1$d.</string>
+    <string name="rating_body">Если расширение сэкономило вам время, честная оценка в Chrome Web Store поможет другим его найти. Хорошую или плохую, я читаю все.</string>
+    <string name="rating_rate">Оценить в Chrome Web Store</string>
+    <string name="rating_feedback">Отправить отзыв</string>
+    <string name="rating_dismiss">Не сейчас</string>
+</resources>

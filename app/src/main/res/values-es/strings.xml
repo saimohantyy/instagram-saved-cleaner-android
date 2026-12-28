@@ -1,0 +1,26 @@
+<resources>
+    <string name="store_title">Instagram Saved Cleaner – Quitar guardados en masa</string>
+    <string name="app_description">Quita publicaciones y colecciones guardadas de Instagram en masa y con seguridad. Gratis, sin contraseña.</string>
+    <string name="select">Seleccionar</string>
+    <string name="automation_mode">Automation Mode</string>
+    <string name="visual_explorer">Visual Explorer</string>
+    <string name="choose_collection">Elige una colección</string>
+    <string name="all_posts">Todas las publicaciones</string>
+    <string name="start_unsaving">Empezar a quitar</string>
+    <string name="pause">Pausar</string>
+    <string name="resume">Continuar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="safe_mode">Safe Mode (1,2 s de pausa - Recomendado)</string>
+    <string name="how_it_works">Cómo funciona</string>
+    <string name="loading_collections">Cargando colecciones...</string>
+    <string name="tab_not_detected">Pestaña de Instagram no detectada.</string>
+    <string name="select_all">Seleccionar todo</string>
+    <string name="unsave_selected">Quitar seleccionados</string>
+    <string name="back_to_grid">Volver a la cuadrícula</string>
+    <string name="all_collections">Todas las colecciones</string>
+    <string name="rating_title">Se quitaron %1$d publicaciones guardadas.</string>
+    <string name="rating_body">Si te ahorró tiempo, una valoración honesta en Chrome Web Store ayuda a que otras personas lo encuentren. Buena o mala, las leo todas.</string>
+    <string name="rating_rate">Valorar en Chrome Web Store</string>
+    <string name="rating_feedback">Enviar comentarios</string>
+    <string name="rating_dismiss">Ahora no</string>
+</resources>
