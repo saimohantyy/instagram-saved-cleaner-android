@@ -9,16 +9,16 @@ object RunMachine {
     fun next(phase: Phase, event: String): Phase = when (event) {
         "started" -> Phase.RUNNING
         "paused" -> if (phase == Phase.RUNNING) Phase.PAUSED else phase
-        "resumed" -> if (phase == Phase.PAUSED) Phase.RUNNING else phase
+        "resumed" -> if (phase == Phase.PAUSED || phase == Phase.BLOCKED) Phase.RUNNING else phase
         "finished" -> Phase.DONE
         "cancelled" -> Phase.CANCELLED
         "blocked" -> Phase.BLOCKED
         "error" -> Phase.ERROR
         else -> phase
     }
-    fun isActive(phase: Phase) = phase == Phase.RUNNING || phase == Phase.PAUSED
+    fun isActive(phase: Phase) = phase == Phase.RUNNING || phase == Phase.PAUSED || phase == Phase.BLOCKED
     fun isTerminal(phase: Phase) =
-        phase == Phase.DONE || phase == Phase.CANCELLED || phase == Phase.BLOCKED || phase == Phase.ERROR
+        phase == Phase.DONE || phase == Phase.CANCELLED || phase == Phase.ERROR
 }
 
 object RunState {
@@ -34,7 +34,7 @@ object RunState {
         phase = RunMachine.next(phase, type)
         if (msg.has("done")) done = msg.optInt("done")
         if (msg.has("total")) total = msg.optInt("total")
-        if (type == "status") status = msg.optString("text")
+        if (type == "status" || type == "blocked") status = msg.optString("text", msg.optString("reason"))
         if (type == "started") { done = 0; total = 0; status = "Unsaving..." }
         listeners.toList().forEach { it(msg) }
     }

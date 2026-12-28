@@ -62,6 +62,20 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
 
 ## Changelog
+- 0.1.2: robustness fix for mid-run timeouts / "Failed to fetch". The
+  WebView is never paused during a run (pausing it when switching tabs
+  throttled its timers and starved requests). Unsave timeout raised to
+  30s; each post retries up to 3 times (3s/8s/20s backoff) before counting
+  as a failure; 3 consecutive exhausted posts trip a circuit breaker that
+  pauses the run at the exact progress with a Resume button/notification
+  instead of burning through the list. Timeout, network, rate-limit,
+  checkpoint, expired-session and missing-token failures are distinguished
+  in the log with what to do; Resume verifies the session first and
+  continues at the failed post. Debug builds now sign with a persistent
+  local keystore so they install over previous builds. Cancel is immediate:
+  it aborts in-flight requests and interrupts pacing/backoff/rate-limit
+  waits, stops the foreground service and notification, and unlocks the UI
+  with progress kept.
 - Background runs: unsaving continues in a foreground service with a
   progress notification (Pause/Resume/Cancel) after you leave the app.
   Limits: force-stopping the app or aggressive OEM battery killing stops

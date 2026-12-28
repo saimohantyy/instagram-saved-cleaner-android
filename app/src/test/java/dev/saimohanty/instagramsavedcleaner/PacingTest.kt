@@ -11,8 +11,8 @@ class PacingTest {
         assertEquals(3000, Pacing.failureDelayMs(Pacing.SAFE_MS))
         assertEquals(5000, Pacing.failureDelayMs(5000))
     }
-    @Test fun blocksAfterFiveFailures() {
-        assertFalse(Pacing.shouldBlock(4)); assertTrue(Pacing.shouldBlock(5))
+    @Test fun blocksAfterThreeFailures() {
+        assertFalse(Pacing.shouldBlock(2)); assertTrue(Pacing.shouldBlock(3))
     }
     @Test fun instagramHostAllowlist() {
         assertTrue(Pacing.isInstagramHost("www.instagram.com"))
@@ -62,8 +62,40 @@ class RunMachineTest {
         org.junit.Assert.assertFalse(RunMachine.isActive(p))
     }
     @org.junit.Test fun terminalStates() {
-        listOf("cancelled", "blocked", "error").forEach {
+        listOf("cancelled", "error").forEach {
             org.junit.Assert.assertTrue(RunMachine.isTerminal(RunMachine.next(RunMachine.Phase.RUNNING, it)))
         }
+    }
+}
+
+class RetryPolicyTest {
+    @org.junit.Test fun retryDelaysAndTimeout() {
+        org.junit.Assert.assertEquals(30_000, RetryPolicy.UNSAVE_TIMEOUT_MS)
+        org.junit.Assert.assertEquals(listOf(3000, 8000, 20000), RetryPolicy.RETRY_DELAYS_MS)
+        org.junit.Assert.assertEquals(3000, RetryPolicy.retryDelayMs(0))
+        org.junit.Assert.assertEquals(20000, RetryPolicy.retryDelayMs(2))
+    }
+    @org.junit.Test fun retryEligibility() {
+        org.junit.Assert.assertTrue(RetryPolicy.shouldRetry("timeout", 0))
+        org.junit.Assert.assertTrue(RetryPolicy.shouldRetry("network", 2))
+        org.junit.Assert.assertFalse(RetryPolicy.shouldRetry("timeout", 3))
+        org.junit.Assert.assertFalse(RetryPolicy.shouldRetry("checkpoint", 0))
+        org.junit.Assert.assertFalse(RetryPolicy.shouldRetry("login", 0))
+        org.junit.Assert.assertFalse(RetryPolicy.shouldRetry("token", 0))
+        org.junit.Assert.assertFalse(RetryPolicy.shouldRetry("rate_limit", 0))
+    }
+    @org.junit.Test fun circuitBreaker() {
+        org.junit.Assert.assertFalse(RetryPolicy.shouldTrip(2))
+        org.junit.Assert.assertTrue(RetryPolicy.shouldTrip(3))
+    }
+    @org.junit.Test fun blockedIsActiveNotTerminal() {
+        val p = RunMachine.next(RunMachine.Phase.RUNNING, "blocked")
+        org.junit.Assert.assertEquals(RunMachine.Phase.BLOCKED, p)
+        org.junit.Assert.assertTrue(RunMachine.isActive(p))
+        org.junit.Assert.assertFalse(RunMachine.isTerminal(p))
+        org.junit.Assert.assertEquals(RunMachine.Phase.RUNNING, RunMachine.next(p, "resumed"))
+        org.junit.Assert.assertTrue(UiRules.tabEnabled(true, 0, blocked = true))
+        org.junit.Assert.assertFalse(UiRules.tabEnabled(true, 2, blocked = true))
+        org.junit.Assert.assertFalse(UiRules.tabEnabled(true, 0, blocked = false))
     }
 }

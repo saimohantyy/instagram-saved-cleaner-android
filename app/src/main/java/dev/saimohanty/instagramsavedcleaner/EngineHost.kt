@@ -16,11 +16,18 @@ object EngineHost {
 
     fun js(code: String) { web?.evaluateJavascript(code, null) }
 
+    /** Keep JS timers/network alive during a run. WebView.onPause() pauses
+     *  timers and throttles the page; calling it when switching away from
+     *  the Instagram tab was starving fetch() mid-run (timeouts at 35/120
+     *  on Sai's 0.1.0 test). Never pause the WebView while a run is active. */
+    fun keepAlive() { web?.onResume(); web?.resumeTimers() }
+
     class Bridge {
         @JavascriptInterface
         fun post(json: String) {
             val msg = try { JSONObject(json) } catch (e: Exception) { return }
             web?.post {
+                if (msg.optString("type") in setOf("started", "resumed", "blocked")) keepAlive()
                 RunState.onEvent(msg)
                 activityListener?.invoke(msg)
             }

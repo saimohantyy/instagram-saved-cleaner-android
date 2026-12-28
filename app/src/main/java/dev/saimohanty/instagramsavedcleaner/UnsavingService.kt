@@ -25,10 +25,14 @@ class UnsavingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val listener: (JSONObject) -> Unit = { msg ->
         val type = msg.optString("type")
-        if (RunMachine.isTerminal(RunState.phase) && type in setOf("finished", "cancelled", "blocked", "error")) {
-            stopRun()
-        } else if (RunState.active) {
-            notifyProgress()
+        when {
+            type in setOf("finished", "cancelled", "error") -> stopRun()
+            type == "blocked" -> { // circuit breaker: stay foreground, release wake lock, offer Resume
+                wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+                notifyProgress()
+            }
+            type == "resumed" -> { EngineHost.keepAlive(); acquireWakeLock(); notifyProgress() }
+            RunState.active -> notifyProgress()
         }
     }
 
@@ -45,10 +49,11 @@ class UnsavingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PAUSE -> EngineHost.js("ISC.pause()")
-            ACTION_RESUME -> EngineHost.js("ISC.resume()")
-            ACTION_CANCEL -> EngineHost.js("ISC.cancel()")
+            ACTION_PAUSE -> { EngineHost.keepAlive(); EngineHost.js("ISC.pause()") }
+            ACTION_RESUME -> { EngineHost.keepAlive(); EngineHost.js("ISC.resume()") }
+            ACTION_CANCEL -> { EngineHost.keepAlive(); EngineHost.js("ISC.cancel()"); stopRun() }
             else -> {
+                EngineHost.keepAlive()
                 startForegroundCompat(buildNotification())
                 acquireWakeLock()
             }
@@ -97,8 +102,10 @@ class UnsavingService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             return Notification.Action.Builder(null, label, pi).build()
         }
-        val paused = RunState.phase == RunMachine.Phase.PAUSED
+        val blocked = RunState.phase == RunMachine.Phase.BLOCKED
+        val paused = RunState.phase == RunMachine.Phase.PAUSED || blocked
         val text = when {
+            blocked -> "Paused at ${RunState.done} unsaved. ${RunState.status} Tap Resume to continue."
             paused -> "Paused at ${RunState.done} unsaved. Tap to open."
             RunState.status.isNotEmpty() && RunState.done == 0 -> RunState.status
             RunState.total > 0 -> "Unsaved ${RunState.done} of ${RunState.total}. Safe Mode pacing on."

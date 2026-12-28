@@ -10,7 +10,12 @@
   var UNSAVE_DOC_ID = "27203919972607144";
   var COLLECTION_DOC_ID = "30136462645946287";
   var clientMutationId = 0;
-  var state = { running: false, paused: false, cancelled: false, generation: 0 };
+  var state = { running: false, paused: false, cancelled: false, blocked: false, generation: 0, pending: null, currentDone: 0, cancelPosted: false };
+  var activeControllers = [];
+  // Retry/circuit-breaker policy, mirrored in RetryPolicy (Pacing.kt).
+  var UNSAVE_TIMEOUT_MS = 30000;
+  var RETRY_DELAYS_MS = [3000, 8000, 20000];
+  var CIRCUIT_BREAKER_FAILURES = 3;
 
   function post(type, data) {
     try {
@@ -66,12 +71,54 @@
       || m.display_url || m.thumbnail_src || "";
   }
 
+  function classifiedError(kind, message) { var e = new Error(message); e.kind = kind; return e; }
+  function classifyBody(status, text) {
+    var t = (text || "").toLowerCase();
+    if (status === 429 || t.indexOf("rate limit") >= 0 || t.indexOf("too many requests") >= 0) return "rate_limit";
+    if (t.indexOf("checkpoint") >= 0 || t.indexOf("challenge") >= 0 || t.indexOf("feedback_required") >= 0 || t.indexOf("suspicious") >= 0) return "checkpoint";
+    if (status === 401 || t.indexOf("login_required") >= 0 || t.indexOf("not logged in") >= 0) return "login";
+    if (status === 403) return "checkpoint";
+    return null;
+  }
+  function kindMessage(kind) {
+    return {
+      timeout: "Instagram did not respond in 30s (slow network or throttling).",
+      network: "Network request failed (connection lost or reset). Check your connection.",
+      rate_limit: "Instagram rate limit (429). Pausing to safeguard your account.",
+      checkpoint: "Instagram checkpoint/challenge. Open the Instagram tab and complete the check, then tap Resume.",
+      login: "Instagram session expired. Log in again in the Instagram tab, then tap Resume.",
+      token: "Instagram page token missing. Reload the Instagram tab, then tap Resume.",
+      http: "Instagram returned an error.",
+      graphql: "Instagram rejected the unsave request."
+    }[kind] || "Unknown error.";
+  }
+  async function fetchTimeout(url, opts, timeoutMs) {
+    var controller = new AbortController();
+    activeControllers.push(controller);
+    var id = setTimeout(function () { controller.abort(); }, timeoutMs || UNSAVE_TIMEOUT_MS);
+    try {
+      opts = opts || {}; opts.signal = controller.signal;
+      return await fetch(url, opts);
+    } catch (err) {
+      if (err.name === "AbortError") {
+        if (state.cancelled) throw classifiedError("cancelled", "Cancelled.");
+        throw classifiedError("timeout", kindMessage("timeout"));
+      }
+      throw classifiedError("network", kindMessage("network") + " (" + err.message + ")");
+    } finally {
+      clearTimeout(id);
+      var i = activeControllers.indexOf(controller);
+      if (i >= 0) activeControllers.splice(i, 1);
+    }
+  }
+
   async function fetchSavedFeed(maxId) {
     var url = "/api/v1/feed/saved/posts/?count=120" + (maxId ? "&max_id=" + encodeURIComponent(maxId) : "");
-    var res = await fetch(url, { headers: headers(), credentials: "include" });
-    if (res.status === 401 || res.status === 403) throw new Error("Not logged in. Log in to Instagram in the Instagram tab first.");
-    if (res.status === 429) throw new Error("429 Rate Limit");
-    if (!res.ok) throw new Error("Instagram returned HTTP " + res.status + " loading saved posts.");
+    var res = await fetchTimeout(url, { headers: headers(), credentials: "include" });
+    if (!res.ok) {
+      var kind = classifyBody(res.status, "") || "http";
+      throw classifiedError(kind, kindMessage(kind) + " (HTTP " + res.status + " loading saved posts)");
+    }
     return res.json();
   }
 
@@ -82,7 +129,7 @@
       return { items: extractItems(feed), next_max_id: feed.next_max_id || null, more_available: !!feed.more_available };
     }
     var fbDtsg = getFbDtsg();
-    if (!fbDtsg) throw new Error("Missing page token. Reload the Instagram tab.");
+    if (!fbDtsg) throw classifiedError("token", kindMessage("token"));
     var body = new URLSearchParams({
       fb_dtsg: fbDtsg, lsd: getLsd() || "", fb_api_caller_class: "RelayModern",
       fb_api_req_friendly_name: "PolarisSavedCollectionPageWWWQuery", server_timestamps: "true",
@@ -94,15 +141,20 @@
       }),
       doc_id: COLLECTION_DOC_ID
     });
-    var res = await fetch("/api/graphql", {
+    var res = await fetchTimeout("/api/graphql", {
       method: "POST", credentials: "include", body: body.toString(),
       headers: headers({ "Content-Type": "application/x-www-form-urlencoded", "X-Instagram-AJAX": "1", "X-FB-LSD": getLsd() || "", "X-FB-Friendly-Name": "PolarisSavedCollectionPageWWWQuery" })
     });
-    if (res.status === 429) throw new Error("429 Rate Limit");
     var text = await res.text(); var json;
-    try { json = JSON.parse(text); } catch (e) { throw new Error("HTTP " + res.status + " loading collection posts"); }
+    try { json = JSON.parse(text); } catch (e) {
+      var k0 = classifyBody(res.status, text) || "http";
+      throw classifiedError(k0, kindMessage(k0) + " (HTTP " + res.status + " loading collection posts)");
+    }
     var media = json.data && json.data.fetch__MediaCollection && json.data.fetch__MediaCollection.media;
-    if (!res.ok || json.errors || !media) throw new Error("Collection feed failed: HTTP " + res.status + " " + text.slice(0, 160));
+    if (!res.ok || json.errors || !media) {
+      var k1 = classifyBody(res.status, text) || "graphql";
+      throw classifiedError(k1, kindMessage(k1) + " (collection feed HTTP " + res.status + ")");
+    }
     return {
       items: (media.edges || []).map(function (e) { return e.node; }).filter(Boolean),
       next_max_id: media.page_info && media.page_info.has_next_page ? media.page_info.end_cursor : null,
@@ -110,75 +162,207 @@
     };
   }
 
+  // Returns {ok:true} or {ok:false, kind, detail}. Never throws for
+  // expected Instagram/network failures, so the loop can retry/classify.
   async function unsavePost(mediaId) {
     var rawId = mediaId ? String(mediaId).split("_")[0] : mediaId;
     var fbDtsg = getFbDtsg(); var actorId = getActorId();
-    if (!fbDtsg || !actorId) {
-      window.__lastUnsaveError = "missing page token (fb_dtsg " + (fbDtsg ? "ok" : "MISSING") + ", actor_id " + (actorId ? "ok" : "MISSING") + ") - reload the Instagram tab";
-      return false;
-    }
+    if (!fbDtsg || !actorId) return { ok: false, kind: "token", detail: kindMessage("token") };
     var body = new URLSearchParams({
       fb_dtsg: fbDtsg, lsd: getLsd() || "", fb_api_caller_class: "RelayModern",
       fb_api_req_friendly_name: "PolarisAPIUnsavePostMutation", server_timestamps: "true",
       variables: JSON.stringify({ input: { media_id: rawId, actor_id: actorId, client_mutation_id: String(++clientMutationId) } }),
       doc_id: UNSAVE_DOC_ID
     });
-    var controller = new AbortController();
-    var timeoutId = setTimeout(function () { controller.abort(); }, 15000);
     try {
-      var res = await fetch("/api/graphql", {
-        method: "POST", credentials: "include", body: body.toString(), signal: controller.signal,
+      var res = await fetchTimeout("/api/graphql", {
+        method: "POST", credentials: "include", body: body.toString(),
         headers: headers({ "Content-Type": "application/x-www-form-urlencoded", "X-Instagram-AJAX": "1", "X-FB-LSD": getLsd() || "", "X-FB-Friendly-Name": "PolarisAPIUnsavePostMutation" })
-      });
-      if (res.status === 429) throw new Error("429 Rate Limit");
+      }, UNSAVE_TIMEOUT_MS);
       var text = await res.text();
       if (!res.ok || /"errors"/.test(text)) {
-        window.__lastUnsaveError = "HTTP " + res.status + " at /api/graphql " + text.slice(0, 200);
-        return false;
+        var kind = classifyBody(res.status, text) || (res.ok ? "graphql" : "http");
+        return { ok: false, kind: kind, detail: kindMessage(kind) + " (HTTP " + res.status + ")" };
       }
-      return true;
+      return { ok: true };
     } catch (err) {
-      if (err.name === "AbortError") { window.__lastUnsaveError = "request timed out after 15 seconds"; return false; }
-      throw err;
-    } finally { clearTimeout(timeoutId); }
+      return { ok: false, kind: err.kind || "network", detail: err.message };
+    }
+  }
+
+  async function interruptibleSleep(ms, gen) {
+    var end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (state.cancelled || gen !== state.generation) return false;
+      await sleep(Math.min(400, end - Date.now()));
+    }
+    return true;
+  }
+
+  // One post, up to 3 retries (3s/8s/20s). 429 waits 60s and retries the
+  // same post without consuming a retry. Checkpoint/login/token are fatal
+  // for the run: no retry, circuit breaker pauses for manual Resume.
+  async function unsaveWithRetry(mediaId, gen) {
+    var retries = 0;
+    while (true) {
+      if (state.cancelled || gen !== state.generation) return { ok: false, kind: "cancelled" };
+      await waitWhilePaused(gen);
+      var r = await unsavePost(mediaId);
+      if (r.ok) return r;
+      if (r.kind === "rate_limit") {
+        post("log", { text: kindMessage("rate_limit"), level: "warn" });
+        await rateLimitWait(gen);
+        continue;
+      }
+      if (r.kind === "checkpoint" || r.kind === "login" || r.kind === "token") return r;
+      if (retries >= RETRY_DELAYS_MS.length) return r;
+      var delay = RETRY_DELAYS_MS[retries]; retries++;
+      post("log", { text: r.detail + " Retrying same post in " + (delay / 1000) + "s (retry " + retries + "/3).", level: "warn" });
+      post("status", { text: "Retrying post in " + (delay / 1000) + "s (" + r.kind + ")..." });
+      if (!(await interruptibleSleep(delay, gen))) return { ok: false, kind: "cancelled" };
+    }
   }
 
   async function waitWhilePaused(gen) {
-    while (state.paused && !state.cancelled && gen === state.generation) await sleep(400);
+    while (state.paused && !state.cancelled && gen === state.generation) await sleep(200);
   }
   async function rateLimitWait(gen) {
     for (var s = 60; s > 0; s--) {
       if (state.cancelled || gen !== state.generation) return;
       post("status", { text: "Instagram rate limit (429). Pausing " + s + "s to safeguard your account..." });
-      await sleep(1000);
+      if (!(await interruptibleSleep(1000, gen))) return;
     }
   }
 
-  // Shared unsave loop for a fixed id list (Visual) - mirrors extension logic.
-  async function unsaveIds(ids, speed, gen, done) {
-    var failures = 0;
-    for (var i = 0; i < ids.length; i++) {
-      if (state.cancelled || gen !== state.generation) return { done: done, cancelled: true };
+  // Shared unsave loop. ctx: {done,total,index}. On circuit-breaker trip
+  // returns blocked with index pointing at the failed post (not skipped,
+  // not counted), so Resume retries exactly there. Done count is exact:
+  // only confirmed unsaves increment it.
+  async function unsaveIds(ids, speed, gen, ctx) {
+    var consecutive = 0;
+    for (var i = ctx.index; i < ids.length; i++) {
+      if (state.cancelled || gen !== state.generation) return { done: ctx.done, index: i, cancelled: true };
       await waitWhilePaused(gen);
-      try {
-        var ok = await unsavePost(ids[i]);
-        if (ok) { done++; failures = 0; post("progress", { done: done, total: ids.length }); }
-        else {
-          failures++;
-          post("log", { text: "Failed to unsave a post: " + (window.__lastUnsaveError || "unknown error") + ". Retrying next post after a " + Math.round(Math.max(speed, 3000) / 1000) + "s backoff (failure " + failures + "/5).", level: "error" });
-          if (failures >= 5) { post("blocked", { done: done }); return { done: done, blocked: true }; }
-          await sleep(Math.max(speed, 3000) + jitter()); continue;
+      var r = await unsaveWithRetry(ids[i], gen);
+      if (r.ok) {
+        ctx.done++; state.currentDone = ctx.done; consecutive = 0;
+        post("progress", { done: ctx.done, total: ctx.total });
+      } else if (r.kind === "cancelled") {
+        return { done: ctx.done, index: i, cancelled: true };
+      } else {
+        consecutive++;
+        var fatal = (r.kind === "checkpoint" || r.kind === "login" || r.kind === "token");
+        post("log", { text: "Failed to unsave a post after retries: " + r.detail + " (failure " + consecutive + "/" + CIRCUIT_BREAKER_FAILURES + ")", level: "error" });
+        if (fatal || consecutive >= CIRCUIT_BREAKER_FAILURES) {
+          return { done: ctx.done, index: i, blocked: true, kind: r.kind, reason: r.detail };
         }
-      } catch (err) {
-        if (String(err.message).indexOf("429") >= 0) { await rateLimitWait(gen); i--; continue; }
-        failures++;
-        post("log", { text: "Error: " + err.message, level: "error" });
-        if (failures >= 5) { post("blocked", { done: done }); return { done: done, blocked: true }; }
-        await sleep(Math.max(speed, 3000) + jitter()); continue;
+        post("log", { text: "Skipping that post for now and continuing.", level: "warn" });
+        await interruptibleSleep(Math.max(speed, 3000) + jitter(), gen);
+        continue;
       }
-      if (i < ids.length - 1) await sleep(speed + jitter());
+      if (i < ids.length - 1) await interruptibleSleep(speed + jitter(), gen);
     }
-    return { done: done };
+    return { done: ctx.done, index: ids.length };
+  }
+
+  async function verifySession() {
+    if (!getFbDtsg() || !getActorId()) return { ok: false, kind: "token", detail: kindMessage("token") };
+    try {
+      var res = await fetchTimeout("/api/v1/feed/saved/posts/?count=1", { headers: headers(), credentials: "include" });
+      var text = res.ok ? "" : await res.text();
+      if (!res.ok) {
+        var kind = classifyBody(res.status, text) || "http";
+        return { ok: false, kind: kind, detail: kindMessage(kind) + " (HTTP " + res.status + ")" };
+      }
+      return { ok: true, username: getUsername() || "" };
+    } catch (err) { return { ok: false, kind: err.kind || "network", detail: err.message }; }
+  }
+
+  function tripBlocked(pending, reason) {
+    state.blocked = true; state.paused = false; state.pending = pending;
+    post("blocked", { done: pending.ctx.done, total: pending.ctx.total, reason: reason,
+      text: "Paused at " + pending.ctx.done + " unsaved. " + reason + " Tap Resume to continue exactly where it stopped." });
+  }
+
+  function postCancelled(done) {
+    if (state.cancelPosted) return;
+    state.cancelPosted = true; state.running = false; state.blocked = false; state.paused = false; state.pending = null;
+    post("cancelled", { done: done });
+  }
+
+  async function visualLoop(ids, speed, gen, ctx) {
+    state.currentDone = ctx.done;
+    var r = await unsaveIds(ids, speed, gen, ctx);
+    ctx.done = r.done; ctx.index = r.index;
+    if (r.blocked) { tripBlocked({ mode: "visual", ids: ids, speed: speed, gen: gen, ctx: ctx }, r.reason); return; }
+    if (r.cancelled) { postCancelled(r.done); return; }
+    state.running = false;
+    post("finished", { done: r.done });
+  }
+
+  // rs: {done,cursor,ids,index,more} - ids/index carry a blocked page so
+  // Resume continues the same page; cursor/more carry pagination.
+  async function automationLoop(collectionId, speed, gen, rs) {
+    state.currentDone = rs.done;
+    var emptyStreak = 0;
+    try {
+      while (!state.cancelled && gen === state.generation) {
+        await waitWhilePaused(gen);
+        if (!rs.ids) {
+          var page = null; var pageErr = null;
+          for (var attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+            try { page = await fetchCollectionMedia(collectionId, rs.cursor); pageErr = null; break; }
+            catch (err) {
+              pageErr = err;
+              if (err.kind === "rate_limit") { await rateLimitWait(gen); attempt--; continue; }
+              if (err.kind === "checkpoint" || err.kind === "login" || err.kind === "token") break;
+              if (attempt < RETRY_DELAYS_MS.length) {
+                post("log", { text: "Loading next batch failed: " + err.message + " Retrying in " + (RETRY_DELAYS_MS[attempt] / 1000) + "s.", level: "warn" });
+                if (!(await interruptibleSleep(RETRY_DELAYS_MS[attempt], gen))) break;
+              }
+            }
+          }
+          if (state.cancelled || gen !== state.generation) break;
+          if (!page) {
+            var ctx0 = { done: rs.done, total: 0, index: 0 };
+            tripBlocked({ mode: "automation", collectionId: collectionId, speed: speed, gen: gen, ctx: ctx0, resumeState: rs },
+              pageErr ? pageErr.message : kindMessage("network"));
+            return;
+          }
+          rs.ids = page.items.map(function (m) { var media = m.media || m; return String(media.id || media.pk || ""); }).filter(Boolean);
+          rs.index = 0; rs.more = page.more_available;
+          rs.nextCursor = page.next_max_id || "";
+          if (!rs.ids.length) {
+            rs.ids = null; emptyStreak++;
+            if (!rs.more || emptyStreak >= 3) break;
+            rs.cursor = rs.nextCursor; await interruptibleSleep(3000, gen); continue;
+          }
+          emptyStreak = 0;
+          post("log", { text: "Selected " + rs.ids.length + " posts." });
+        }
+        var ctx = { done: rs.done, total: rs.done + (rs.ids.length - rs.index), index: rs.index };
+        var r = await unsaveIds(rs.ids, speed, gen, ctx);
+        rs.done = r.done; rs.index = r.index;
+        if (r.blocked) {
+          tripBlocked({ mode: "automation", collectionId: collectionId, speed: speed, gen: gen, ctx: ctx, resumeState: rs }, r.reason);
+          return;
+        }
+        if (r.cancelled) break;
+        rs.ids = null; rs.index = 0;
+        if (!rs.more) break;
+        // All-posts feed refills from the top as items are removed; custom
+        // collections paginate by cursor.
+        rs.cursor = collectionId === "ALL_MEDIA_AUTO_COLLECTION" ? "" : (rs.nextCursor || "");
+        await interruptibleSleep(1000, gen);
+      }
+      if (state.cancelled || gen !== state.generation) { postCancelled(rs.done); return; }
+      state.running = false;
+      post("finished", { done: rs.done });
+    } catch (err) {
+      if (state.cancelled || gen !== state.generation || err.kind === "cancelled") { postCancelled(rs.done); return; }
+      state.running = false;
+      post("error", { text: err.message, done: rs.done });
+    }
   }
 
   window.ISC = {
@@ -236,56 +420,54 @@
     },
     automation: async function (collectionId, speed) {
       if (state.running) return;
-      state.running = true; state.paused = false; state.cancelled = false;
-      var gen = ++state.generation; var done = 0; var cursor = ""; var emptyStreak = 0;
+      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0;
+      var gen = ++state.generation;
       post("started", {});
-      try {
-        while (!state.cancelled && gen === state.generation) {
-          await waitWhilePaused(gen);
-          var page;
-          try { page = await fetchCollectionMedia(collectionId, cursor); }
-          catch (err) {
-            if (String(err.message).indexOf("429") >= 0) { await rateLimitWait(gen); continue; }
-            throw err;
-          }
-          var ids = page.items.map(function (m) { var media = m.media || m; return String(media.id || media.pk || ""); }).filter(Boolean);
-          if (!ids.length) {
-            emptyStreak++;
-            if (!page.more_available || emptyStreak >= 3) break;
-            cursor = page.next_max_id || ""; await sleep(3000); continue;
-          }
-          emptyStreak = 0;
-          var r = await unsaveIds(ids, speed, gen, done);
-          done = r.done;
-          if (r.cancelled || r.blocked) { state.running = false; post(r.blocked ? "blocked" : "cancelled", { done: done }); return; }
-          if (!page.more_available) break;
-          // All-posts feed refills from the top as items are removed; custom
-          // collections paginate by cursor. Re-fetching page 1 for All posts
-          // is what the extension does via max_id persistence + refill.
-          cursor = collectionId === "ALL_MEDIA_AUTO_COLLECTION" ? "" : (page.next_max_id || "");
-          await sleep(1000);
-        }
-        state.running = false;
-        post(state.cancelled ? "cancelled" : "finished", { done: done });
-      } catch (err) {
-        state.running = false;
-        post("error", { text: err.message, done: done });
-      }
+      await automationLoop(collectionId, speed, gen, { done: 0, cursor: "", ids: null, index: 0, more: true });
     },
     unsaveSelected: async function (idsJson, speed) {
       if (state.running) return;
       var ids = JSON.parse(idsJson);
-      state.running = true; state.paused = false; state.cancelled = false;
+      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0;
       var gen = ++state.generation;
       post("started", {});
-      var r = await unsaveIds(ids, speed, gen, 0);
-      state.running = false;
-      if (r.blocked) post("blocked", { done: r.done });
-      else post(state.cancelled || r.cancelled ? "cancelled" : "finished", { done: r.done });
+      await visualLoop(ids, speed, gen, { done: 0, total: ids.length, index: 0 });
     },
-    pause: function () { state.paused = true; post("paused", {}); },
-    resume: function () { state.paused = false; post("resumed", {}); },
-    cancel: function () { state.cancelled = true; state.paused = false; }
+    pause: function () { if (!state.blocked) { state.paused = true; post("paused", {}); } },
+    resume: function () {
+      if (state.blocked) { window.ISC.resumeBlocked(); return; }
+      state.paused = false; post("resumed", {});
+    },
+    // Resume after circuit breaker: verify session first, then continue
+    // exactly at the failed post with the exact done count.
+    resumeBlocked: async function () {
+      if (!state.blocked || !state.pending) return;
+      var pending = state.pending;
+      post("status", { text: "Checking Instagram session before resuming..." });
+      var v = await verifySession();
+      if (!v.ok) {
+        post("log", { text: "Cannot resume yet: " + v.detail, level: "error" });
+        tripBlocked(pending, v.detail);
+        return;
+      }
+      state.blocked = false; state.pending = null; state.paused = false; state.cancelled = false;
+      post("resumed", {});
+      post("log", { text: "Session OK. Resuming at " + pending.ctx.done + " unsaved.", level: "success" });
+      if (pending.mode === "automation")
+        await automationLoop(pending.collectionId, pending.speed, pending.gen, pending.resumeState);
+      else
+        await visualLoop(pending.ids, pending.speed, pending.gen, pending.ctx);
+    },
+    // Immediate cancel: abort in-flight fetches, interrupt every sleep
+    // (pacing, retry backoff, 429 countdown, paused wait all poll the
+    // cancelled flag/generation in <=400ms chunks), post terminal state
+    // now. At most an already-sent request may still land server-side.
+    cancel: function () {
+      if (!state.running && !state.blocked) return;
+      state.cancelled = true; state.paused = false; state.generation++;
+      activeControllers.slice().forEach(function (c) { try { c.abort(); } catch (e) {} });
+      postCancelled(state.currentDone);
+    }
   };
   post("ready", { username: getUsername() || "" });
 })();

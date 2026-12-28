@@ -19,7 +19,7 @@ sed 's/<manifest /<manifest package="dev.saimohanty.instagramsavedcleaner" /' \
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$AJAR" \
   --manifest "$OUT/AndroidManifest.xml" \
   -A "$ROOT/app/src/main/assets" --java "$OUT/gen" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 2 --version-name 0.1.1 \
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 3 --version-name 0.1.2 \
   "$OUT/res.zip"
 "$KOTLINC" -cp "$AJAR" -d "$OUT/classes" \
   "$ROOT"/app/src/main/java/dev/saimohanty/instagramsavedcleaner/*.kt \
@@ -29,11 +29,15 @@ STDLIB=$(dirname "$KOTLINC")/../lib/kotlin-stdlib.jar
   $(find "$OUT/classes" -name '*.class') "$STDLIB"
 cd "$OUT/dex" && zip -q ../unsigned.apk classes.dex
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
-if [ ! -f "$OUT/debug.keystore" ]; then
-  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$OUT/debug.keystore" -storepass android \
+# Persistent debug keystore OUTSIDE the wiped build dir, so every debug
+# build is signed with the same key and installs over the previous one.
+KEYSTORE=${ISC_DEBUG_KEYSTORE:-$ROOT/.local/debug.keystore}
+mkdir -p "$(dirname "$KEYSTORE")"
+if [ ! -f "$KEYSTORE" ]; then
+  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KEYSTORE" -storepass android \
     -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$OUT/debug.keystore" --ks-pass pass:android \
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android \
   --out "$OUT/app-debug.apk" "$OUT/aligned.apk"
 echo "APK: $OUT/app-debug.apk"

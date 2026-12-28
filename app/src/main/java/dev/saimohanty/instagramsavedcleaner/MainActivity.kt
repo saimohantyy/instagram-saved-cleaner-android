@@ -68,6 +68,7 @@ class MainActivity : Activity() {
     private val selectedIds = linkedSetOf<String>()
     private var running = false
     private var paused = false
+    private var blockedState = false
     private var lastDone = 0
     private var engineReady = false
     private var loggedIn = false
@@ -203,7 +204,11 @@ class MainActivity : Activity() {
         }
         startBtn = btn(getString(R.string.start_unsaving), true).apply { isEnabled = false; setOnClickListener { startAutomation() } }
         pauseBtn = btn(getString(R.string.pause)).apply { isEnabled = false; setOnClickListener { togglePause() } }
-        cancelBtn = btn(getString(R.string.cancel)).apply { isEnabled = false; setOnClickListener { isEnabled = false; text = "Cancelling..."; js("ISC.cancel()") } }
+        cancelBtn = btn(getString(R.string.cancel)).apply { isEnabled = false; setOnClickListener {
+            isEnabled = false; pauseBtn.isEnabled = false; text = "Cancelling..."
+            statusText.text = "Cancelling..."; log("Cancel tapped. Stopping now.", "warn")
+            EngineHost.keepAlive(); js("ISC.cancel()")
+        } }
         statusText = text("Load collections to begin.", 14f, muted)
         progressText = text("", 20f, Color.WHITE, true)
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = false; max = 100; progress = 0 }
@@ -317,7 +322,7 @@ class MainActivity : Activity() {
         tabRowView.visibility = if (chromeHidden) View.GONE else View.VISIBLE
     }
     private fun showPanel(i: Int) {
-        if (running && i != 1) { log("Run in progress. Finish or cancel it before switching tabs.", "warn"); return }
+        if (running && !UiRules.tabEnabled(true, i, blockedState)) { log("Run in progress. Finish or cancel it before switching tabs.", "warn"); return }
         currentPanel = i
         panels.forEachIndexed { idx, p ->
             p.visibility = if (idx == i) View.VISIBLE else View.GONE
@@ -326,7 +331,7 @@ class MainActivity : Activity() {
         tabButtons.forEachIndexed { idx, b ->
             b.background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (idx == i) accent else surface) }
         }
-        if (i == 0) web.onResume() else web.onPause()
+        if (i == 0 || running) EngineHost.keepAlive() else web.onPause()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -386,6 +391,7 @@ class MainActivity : Activity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+        EngineHost.keepAlive()
         UnsavingService.start(this)
         log("Run continues in background. You can leave the app; progress is in the notification.")
     }
@@ -399,7 +405,8 @@ class MainActivity : Activity() {
         js("ISC.automation(${JSONObject.quote(selectedCollectionId)}, ${speedMs()})")
     }
     private fun togglePause() {
-        if (paused) js("ISC.resume()") else js("ISC.pause()")
+        if (blockedState) { statusText.text = "Checking Instagram session before resuming..."; js("ISC.resumeBlocked()") }
+        else if (paused) js("ISC.resume()") else js("ISC.pause()")
     }
     private fun loadVisual(collectionId: String) {
         selectedCollectionId = collectionId
@@ -465,7 +472,7 @@ class MainActivity : Activity() {
     }
     private fun openFeedback() {
         val url = "https://docs.google.com/forms/d/e/1FAIpQLScZg2iwmLnw5jUMkaL-wD1Y0IthiAeOrCvGB-ju5dWQ9-EMwg/viewform" +
-            "?usp=pp_url&entry.1223504217=${Uri.encode("android-0.1.1")}&entry.697050391=$lastDone"
+            "?usp=pp_url&entry.1223504217=${Uri.encode("android-0.1.2")}&entry.697050391=$lastDone"
         openUrl(url)
     }
     private fun rateClicked() {
@@ -505,7 +512,7 @@ class MainActivity : Activity() {
         logText.append(prefix + msg + "\n")
         logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
     }
-    private fun setRunningUi(on: Boolean) {
+    private fun setRunningUi(on: Boolean, blocked: Boolean = false) {
         running = on
         startBtn.isEnabled = UiRules.canStart(on, collectionsLoaded)
         pauseBtn.isEnabled = on; cancelBtn.isEnabled = on
@@ -514,12 +521,14 @@ class MainActivity : Activity() {
         selectToggleBtn.isEnabled = !on; downloadBtn.isEnabled = !on; unsaveSelBtn.isEnabled = !on
         // Lock other tabs during a run: no Automation/Visual conflict.
         tabButtons.forEachIndexed { idx, b ->
-            b.isEnabled = !on || idx == 1
-            b.alpha = if (!on || idx == 1) 1f else 0.4f
+            val en = UiRules.tabEnabled(on, idx, blocked)
+            b.isEnabled = en
+            b.alpha = if (en) 1f else 0.4f
         }
-        if (on) sessionText.text = "Unsaving in progress. Other tabs locked until it finishes."
+        if (blocked) sessionText.text = "Run paused. Fix the issue in the Instagram tab if needed, then Resume."
+        else if (on) sessionText.text = "Unsaving in progress. Other tabs locked until it finishes."
         else if (loggedIn) sessionText.text = "Instagram: signed in as @$username. Collections ready."
-        if (!on) { paused = false; pauseBtn.text = getString(R.string.pause); cancelBtn.text = getString(R.string.cancel) }
+        if (!on) { paused = false; blockedState = false; pauseBtn.text = getString(R.string.pause); cancelBtn.text = getString(R.string.cancel) }
     }
 
     private fun handleEvent(msg: JSONObject) {
@@ -563,7 +572,7 @@ class MainActivity : Activity() {
                 visualGrid.adapter = VisualAdapter()
                 if (visualItems.length() == 0) log("No posts in this collection.", "warn")
             }
-            "started" -> { setRunningUi(true); statusText.text = "Unsaving in background. You can leave the app."; log("Run started.") }
+            "started" -> { blockedState = false; setRunningUi(true); statusText.text = "Unsaving in background. You can leave the app."; log("Run started.") }
             "progress" -> {
                 lastDone = msg.optInt("done")
                 val total = msg.optInt("total")
@@ -574,7 +583,7 @@ class MainActivity : Activity() {
             "status" -> statusText.text = msg.optString("text")
             "log" -> log(msg.optString("text"), msg.optString("level", "info"))
             "paused" -> { paused = true; pauseBtn.text = getString(R.string.resume); statusText.text = "Paused." }
-            "resumed" -> { paused = false; pauseBtn.text = getString(R.string.pause); statusText.text = "Unsaving..." }
+            "resumed" -> { paused = false; blockedState = false; setRunningUi(true); pauseBtn.text = getString(R.string.pause); statusText.text = "Unsaving..." }
             "finished" -> {
                 setRunningUi(false); lastDone = msg.optInt("done")
                 progressText.text = "Unsaved $lastDone posts."
@@ -589,14 +598,20 @@ class MainActivity : Activity() {
             }
             "cancelled" -> {
                 setRunningUi(false); lastDone = msg.optInt("done")
+                progressText.text = "Unsaved $lastDone posts."
                 statusText.text = "Cancelled. Unsaved $lastDone so far, progress saved."
-                log("Cancelled after $lastDone unsaves.", "warn")
+                log("Cancelled after $lastDone unsaves. No further posts will be unsaved.", "warn")
                 prefs.edit().putInt("lastDone", lastDone).apply()
             }
             "blocked" -> {
-                setRunningUi(false); lastDone = msg.optInt("done")
-                statusText.text = "Paused after repeated failures. Wait a bit, then Start again to resume."
-                log("Blocked after repeated failures at $lastDone. Resume by starting again.", "error")
+                // Circuit breaker: run stays alive paused at exact progress.
+                blockedState = true; paused = true; lastDone = msg.optInt("done")
+                setRunningUi(true, blocked = true)
+                pauseBtn.text = getString(R.string.resume)
+                val total = msg.optInt("total")
+                progressText.text = if (total > 0) "Unsaved $lastDone of $total" else "Unsaved $lastDone"
+                statusText.text = msg.optString("text", "Paused at $lastDone unsaved. Tap Resume to continue.")
+                log("Paused at $lastDone unsaved. ${msg.optString("reason")} Tap Resume to continue exactly where it stopped.", "error")
                 prefs.edit().putInt("lastDone", lastDone).apply()
             }
             "error" -> {
@@ -699,8 +714,8 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onPause() { super.onPause(); if (::web.isInitialized && !RunState.active) web.onPause() }
-    override fun onResume() { super.onResume(); if (::web.isInitialized && panels[0].visibility == View.VISIBLE) web.onResume() }
+    override fun onPause() { super.onPause(); if (::web.isInitialized && !RunState.active) web.onPause() else EngineHost.keepAlive() }
+    override fun onResume() { super.onResume(); if (::web.isInitialized && (panels[0].visibility == View.VISIBLE || RunState.active)) EngineHost.keepAlive() }
     override fun onDestroy() {
         EngineHost.activityListener = null
         if (::web.isInitialized) (web.parent as? ViewGroup)?.removeView(web)
