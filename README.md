@@ -32,7 +32,16 @@ Source: https://github.com/saimohantyy/instagram-saved-cleaner-android
 1. Download the APK from Releases (signed release APKs will be published there; debug APKs are for testing), or build it yourself below.
 2. Open it on your phone and allow install from your browser/files app.
 3. Open the app, log in to Instagram in the Instagram tab.
-4. Automation tab: Load collections, pick one, Start Unsaving. Keep Safe Mode on.
+4. Collections load automatically after login. Pick one, Start Unsaving. Keep Safe Mode on.
+
+## Login: one-time, then one-tap continue
+Log in once inside the app and the session persists in the WebView, so next
+launch shows "Continue as @username" and loads collections automatically.
+It cannot reuse the Instagram app's login: Android sandboxes each app's
+cookies, and Instagram offers no OAuth/API access to saved posts for third
+parties. Your password is typed only into Instagram's own page; native app
+code never reads or stores it. Session ends on Clear session / log out, or
+when Instagram expires it.
 
 ## Build from source
 Requires JDK 17 and Android SDK (platform 35, build-tools 35).
@@ -51,3 +60,16 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 
 ## License
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
+
+## Changelog
+- Background runs: unsaving continues in a foreground service with a
+  progress notification (Pause/Resume/Cancel) after you leave the app.
+  Limits: force-stopping the app or aggressive OEM battery killing stops
+  it; persisted progress lets you resume. Notification permission is asked
+  at run start on Android 13+; denying it hides the notification but the
+  run still continues.
+- 0.1.1: status-bar inset fix, immersive Instagram tab with full-screen
+  toggle, auto-load collections on login, one-tap Continue as @username,
+  tab/action lock during runs, Select All / Unselect All toggle, compact
+  Visual layout, deduped logs with retry backoff visibility.
+- 0.1.0: first Android test build.

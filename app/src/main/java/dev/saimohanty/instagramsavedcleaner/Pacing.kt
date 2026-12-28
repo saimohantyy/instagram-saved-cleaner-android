@@ -17,3 +17,11 @@ object Pacing {
         return h == "instagram.com" || h.endsWith(".instagram.com")
     }
 }
+
+/** Pure UI state rules from Sai's 0.1.0 device test, unit-tested. */
+object UiRules {
+    fun allSelected(selected: Int, total: Int): Boolean = total > 0 && selected >= total
+    fun canStart(running: Boolean, collectionsLoaded: Boolean): Boolean =
+        !running && collectionsLoaded
+    fun tabEnabled(running: Boolean, tabIndex: Int): Boolean = !running || tabIndex == 1
+}

@@ -165,7 +165,7 @@
         if (ok) { done++; failures = 0; post("progress", { done: done, total: ids.length }); }
         else {
           failures++;
-          post("log", { text: "Failed to unsave a post: " + (window.__lastUnsaveError || "unknown error"), level: "error" });
+          post("log", { text: "Failed to unsave a post: " + (window.__lastUnsaveError || "unknown error") + ". Retrying next post after a " + Math.round(Math.max(speed, 3000) / 1000) + "s backoff (failure " + failures + "/5).", level: "error" });
           if (failures >= 5) { post("blocked", { done: done }); return { done: done, blocked: true }; }
           await sleep(Math.max(speed, 3000) + jitter()); continue;
         }

@@ -16,6 +16,7 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -69,6 +70,22 @@ class MainActivity : Activity() {
     private var paused = false
     private var lastDone = 0
     private var engineReady = false
+    private var loggedIn = false
+    private var username = ""
+    private var collectionsLoaded = false
+    private var collectionsLoading = false
+    private var currentPanel = 0
+    private var lastLogLine = ""
+    private lateinit var headerBox: LinearLayout
+    private lateinit var tabRowView: LinearLayout
+    private lateinit var loginCard: LinearLayout
+    private lateinit var sessionBar: LinearLayout
+    private lateinit var continueBtn: Button
+    private lateinit var selectToggleBtn: Button
+    private lateinit var downloadBtn: Button
+    private lateinit var unsaveSelBtn: Button
+    private lateinit var loadBtn: Button
+    private var chromeHidden = false
     private val prefs by lazy { getSharedPreferences("isc", Context.MODE_PRIVATE) }
     private val thumbCache = LruCache<String, Bitmap>(8 * 1024 * 1024)
     private val io = Executors.newFixedThreadPool(3)
@@ -83,7 +100,8 @@ class MainActivity : Activity() {
         text = label; isAllCaps = false
         background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (filled) accent else surface) }
         setTextColor(Color.WHITE)
-        minHeight = dp(48)
+        minHeight = dp(44); textSize = 14f; maxLines = 1
+        setPadding(dp(10), 0, dp(10), 0)
     }
     private fun card(child: View): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -105,58 +123,93 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(ink)
-            setPadding(dp(16), dp(16), dp(16), dp(8))
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
-        root.addView(text(getString(R.string.app_name), 22f, Color.WHITE, true))
-        sessionText = text("Instagram: not checked yet", 13f, muted)
-        root.addView(sessionText); root.addView(spacer(12))
+        // Edge-to-edge done right: pad for status/navigation bars so the
+        // title never sits under the clock/icons (Sai device test 0.1.0).
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            @Suppress("DEPRECATION")
+            v.setPadding(dp(16), insets.systemWindowInsetTop + dp(10), dp(16),
+                insets.systemWindowInsetBottom + dp(6))
+            insets
+        }
+        headerBox = col(
+            text(getString(R.string.app_name), 20f, Color.WHITE, true),
+            text("Checking Instagram session...", 13f, muted).also { sessionText = it }
+        )
+        root.addView(headerBox); root.addView(spacer(10))
 
         val tabRow = row()
-        val labels = listOf("Instagram", getString(R.string.automation_mode), getString(R.string.visual_explorer))
+        val labels = listOf("Instagram", "Automation", "Visual")
         tabButtons = labels.mapIndexed { i, l ->
             btn(l).apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
                     if (i > 0) leftMargin = dp(8)
                 }
                 setOnClickListener { showPanel(i) }
             }
         }
         tabButtons.forEach { tabRow.addView(it) }
-        root.addView(tabRow); root.addView(spacer(12))
+        tabButtons[1].contentDescription = getString(R.string.automation_mode)
+        tabButtons[2].contentDescription = getString(R.string.visual_explorer)
+        tabRowView = tabRow
 
         // --- Instagram panel (WebView login/session only) ---
-        web = WebView(this)
-        configureWebView()
+        web = EngineHost.web ?: WebView(applicationContext).also { EngineHost.web = it; web = it; configureWebView() }
+        (web.parent as? ViewGroup)?.removeView(web)
+        loginCard = card(col(
+            text("Log in once here. Your password goes only to Instagram, never to this app. Stay signed in for one-tap continue next time.", 14f, muted),
+            spacer(8),
+            row(
+                btn("Reload").apply { setOnClickListener { web.reload() } },
+                btn("Clear session / log out").apply {
+                    layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+                    setOnClickListener { clearSession() }
+                }
+            )
+        ))
+        continueBtn = btn("Continue", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+            setOnClickListener { showPanel(1); if (!collectionsLoaded && !collectionsLoading) loadCollections() }
+        }
+        sessionBar = row(
+            continueBtn,
+            btn("Full screen").apply {
+                layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+                setOnClickListener { toggleChrome() }
+            },
+            btn("Log out").apply {
+                layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+                setOnClickListener { clearSession() }
+            }
+        ).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        }
         val igPanel = col(
-            card(col(
-                text("Log in to Instagram here. Your password goes only to Instagram, never to this app.", 14f, muted),
-                spacer(8),
-                row(
-                    btn("Reload").apply { setOnClickListener { web.reload() } },
-                    btn("Clear session / log out").apply {
-                        layoutParams = LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) }
-                        setOnClickListener { clearSession() }
-                    }
-                )
-            )),
+            loginCard, sessionBar,
             web.apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
         ).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
 
         // --- Automation panel ---
-        collectionSpinner = Spinner(this)
+        collectionSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Log in to load collections"))
+            isEnabled = false
+        }
         speedSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf(getString(R.string.safe_mode), "Normal (0.7s delay)", "Turbo (0.35s delay)"))
         }
-        startBtn = btn(getString(R.string.start_unsaving), true).apply { setOnClickListener { startAutomation() } }
+        startBtn = btn(getString(R.string.start_unsaving), true).apply { isEnabled = false; setOnClickListener { startAutomation() } }
         pauseBtn = btn(getString(R.string.pause)).apply { isEnabled = false; setOnClickListener { togglePause() } }
-        cancelBtn = btn(getString(R.string.cancel)).apply { isEnabled = false; setOnClickListener { js("ISC.cancel()") } }
+        cancelBtn = btn(getString(R.string.cancel)).apply { isEnabled = false; setOnClickListener { isEnabled = false; text = "Cancelling..."; js("ISC.cancel()") } }
         statusText = text("Load collections to begin.", 14f, muted)
         progressText = text("", 20f, Color.WHITE, true)
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = false; max = 100; progress = 0 }
         logText = text("", 12f, muted).apply { setTextIsSelectable(true) }
         logScroll = ScrollView(this).apply {
-            addView(logText); layoutParams = LinearLayout.LayoutParams(-1, dp(180))
+            addView(logText); layoutParams = LinearLayout.LayoutParams(-1, dp(120))
         }
         ratingTitle = text("", 16f, Color.WHITE, true)
         ratingCard = card(col(
@@ -179,7 +232,7 @@ class MainActivity : Activity() {
                 card(col(
                     text(getString(R.string.choose_collection), 15f, Color.WHITE, true), spacer(8),
                     collectionSpinner, spacer(8),
-                    btn("Load / refresh collections").apply { setOnClickListener { loadCollections() } },
+                    btn("Load / refresh collections").also { loadBtn = it }.apply { setOnClickListener { loadCollections() } },
                     spacer(12), text("Unsave Speed Mode", 15f, Color.WHITE, true), spacer(8), speedSpinner
                 )),
                 card(col(
@@ -215,45 +268,61 @@ class MainActivity : Activity() {
             numColumns = 3; verticalSpacing = dp(6); horizontalSpacing = dp(6)
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         }
+        selectToggleBtn = btn(getString(R.string.select_all)).apply { setOnClickListener { toggleSelectAll() } }
+        downloadBtn = btn("Download").apply {
+            layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+            setOnClickListener { downloadSelected() }
+        }
+        unsaveSelBtn = btn(getString(R.string.unsave_selected), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(8) }
+            setOnClickListener { unsaveSelected() }
+        }
         val visualPanel = col(
-            visualTitle, spacer(8),
-            ScrollView(this).apply {
-                addView(collectionsList)
-                layoutParams = LinearLayout.LayoutParams(-1, dp(220))
+            visualTitle, spacer(6),
+            HorizontalScrollView(this).apply {
+                addView(collectionsList.apply { orientation = LinearLayout.HORIZONTAL })
+                layoutParams = LinearLayout.LayoutParams(-1, -2)
+                isHorizontalScrollBarEnabled = false
             },
-            spacer(8),
+            spacer(8), visualGrid, spacer(8),
+            // Sticky action bar: always reachable, grid scrolls above it.
+            row(selectToggleBtn, downloadBtn, unsaveSelBtn),
+            spacer(6),
             row(
-                btn(getString(R.string.select_all)).apply { setOnClickListener { selectAllVisual() } },
-                btn("Download selected").apply {
-                    layoutParams = LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) }
-                    setOnClickListener { downloadSelected() }
-                },
-                btn(getString(R.string.unsave_selected), true).apply {
-                    layoutParams = LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) }
-                    setOnClickListener { unsaveSelected() }
-                }
-            ),
-            spacer(8),
-            row(
-                btn(getString(R.string.back_to_grid)).apply { setOnClickListener { loadVisual(selectedCollectionId) } },
+                btn(getString(R.string.back_to_grid)).apply { setOnClickListener { if (!running) loadVisual(selectedCollectionId) } },
                 btn(getString(R.string.all_collections)).apply {
-                    layoutParams = LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) }
-                    setOnClickListener { loadCollections() }
+                    layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+                    setOnClickListener { if (!running) loadCollections() }
                 }
-            ),
-            spacer(8), visualGrid
+            )
         ).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
 
         panels = listOf(igPanel, autoPanel, visualPanel)
         panels.forEach { root.addView(it) }
+        root.addView(spacer(8)); root.addView(tabRow)
         setContentView(root)
-        showPanel(0)
+        EngineHost.activityListener = { msg -> runOnUiThread { handleEvent(msg) } }
+        if (RunState.active) { setRunningUi(true); showPanel(1)
+            progressText.text = "Unsaved ${RunState.done}" + if (RunState.total > 0) " of ${RunState.total}" else ""
+            statusText.text = "Run continuing in background. Progress live here and in notification."
+        } else showPanel(0)
         restoreProgress()
-        web.loadUrl("https://www.instagram.com/accounts/login/")
+        if (web.url == null) web.loadUrl("https://www.instagram.com/accounts/login/")
+        else if (!loggedIn) js("ISC.status()")
     }
 
+    private fun toggleChrome() {
+        chromeHidden = !chromeHidden
+        headerBox.visibility = if (chromeHidden) View.GONE else View.VISIBLE
+        tabRowView.visibility = if (chromeHidden) View.GONE else View.VISIBLE
+    }
     private fun showPanel(i: Int) {
-        panels.forEachIndexed { idx, p -> p.visibility = if (idx == i) View.VISIBLE else View.GONE }
+        if (running && i != 1) { log("Run in progress. Finish or cancel it before switching tabs.", "warn"); return }
+        currentPanel = i
+        panels.forEachIndexed { idx, p ->
+            p.visibility = if (idx == i) View.VISIBLE else View.GONE
+            if (idx == i) { p.alpha = 0f; p.animate().alpha(1f).setDuration(160).start() }
+        }
         tabButtons.forEachIndexed { idx, b ->
             b.background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (idx == i) accent else surface) }
         }
@@ -273,10 +342,11 @@ class MainActivity : Activity() {
         s.safeBrowsingEnabled = true
         s.setSupportMultipleWindows(false)
         s.javaScriptCanOpenWindowsAutomatically = false
+        web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
         s.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
-        web.addJavascriptInterface(Bridge(), "ISCBridge")
+        web.addJavascriptInterface(EngineHost.Bridge(), "ISCBridge")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
@@ -285,7 +355,12 @@ class MainActivity : Activity() {
                 return !(url.scheme == "https" && Pacing.isInstagramHost(url.host))
             }
             override fun onPageFinished(view: WebView, url: String) {
-                if (Pacing.isInstagramHost(Uri.parse(url).host)) injectEngine()
+                if (Pacing.isInstagramHost(Uri.parse(url).host)) {
+                    injectEngine()
+                    // Persisted session? Presence check only, value never read/logged.
+                    val cookies = CookieManager.getInstance().getCookie("https://www.instagram.com") ?: ""
+                    if (cookies.contains("sessionid=") && !loggedIn) js("ISC.status()")
+                }
             }
         }
     }
@@ -300,12 +375,23 @@ class MainActivity : Activity() {
     }
 
     private fun loadCollections() {
+        if (collectionsLoading || running) return
+        collectionsLoading = true
         statusText.text = getString(R.string.loading_collections)
         log("Loading collections...")
         js("ISC.collections()")
     }
+    private fun beginBackgroundRun() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+        UnsavingService.start(this)
+        log("Run continues in background. You can leave the app; progress is in the notification.")
+    }
     private fun startAutomation() {
         if (running) return
+        beginBackgroundRun()
         val pos = collectionSpinner.selectedItemPosition
         if (pos >= 0 && pos < collections.length())
             selectedCollectionId = collections.getJSONObject(pos).optString("id", selectedCollectionId)
@@ -321,17 +407,27 @@ class MainActivity : Activity() {
         visualTitle.text = "Loading..."
         js("ISC.media(${JSONObject.quote(collectionId)}, '')")
     }
-    private fun selectAllVisual() {
-        for (i in 0 until visualItems.length()) selectedIds.add(visualItems.getJSONObject(i).optString("id"))
+    private fun toggleSelectAll() {
+        if (running) return
+        if (UiRules.allSelected(selectedIds.size, visualItems.length())) selectedIds.clear()
+        else for (i in 0 until visualItems.length()) selectedIds.add(visualItems.getJSONObject(i).optString("id"))
+        updateSelectionUi()
         (visualGrid.adapter as? VisualAdapter)?.notifyDataSetChanged()
-        log("Selected ${selectedIds.size} posts.")
+    }
+    private fun updateSelectionUi() {
+        selectToggleBtn.text = if (UiRules.allSelected(selectedIds.size, visualItems.length()))
+            getString(R.string.unselect_all) else getString(R.string.select_all)
+        visualTitle.text = "${visualItems.length()} posts - tap to select (${selectedIds.size} selected)"
     }
     private fun unsaveSelected() {
+        if (running) return
         if (selectedIds.isEmpty()) { log("Select at least one post first.", "warn"); return }
+        beginBackgroundRun()
         showPanel(1)
         js("ISC.unsaveSelected(${JSONObject.quote(JSONArray(selectedIds).toString())}, ${speedMs()})")
     }
     private fun downloadSelected() {
+        if (running) return
         if (selectedIds.isEmpty()) { log("Select at least one post first.", "warn"); return }
         val dm = getSystemService(DownloadManager::class.java)
         var n = 0
@@ -355,8 +451,11 @@ class MainActivity : Activity() {
             CookieManager.getInstance().flush()
             web.clearCache(true); web.clearHistory(); web.clearFormData()
             WebStorage.getInstance().deleteAllData()
-            engineReady = false
-            sessionText.text = "Instagram: signed out, session cleared"
+            engineReady = false; loggedIn = false; username = ""
+            collectionsLoaded = false; collectionsLoading = false
+            loginCard.visibility = View.VISIBLE; sessionBar.visibility = View.GONE
+            startBtn.isEnabled = false
+            sessionText.text = "Instagram: signed out. Log in once for one-tap continue."
             web.loadUrl("https://www.instagram.com/accounts/login/")
             log("Session cleared. Cookies, cache and web storage wiped.")
         }
@@ -366,7 +465,7 @@ class MainActivity : Activity() {
     }
     private fun openFeedback() {
         val url = "https://docs.google.com/forms/d/e/1FAIpQLScZg2iwmLnw5jUMkaL-wD1Y0IthiAeOrCvGB-ju5dWQ9-EMwg/viewform" +
-            "?usp=pp_url&entry.1223504217=${Uri.encode("android-0.1.0")}&entry.697050391=$lastDone"
+            "?usp=pp_url&entry.1223504217=${Uri.encode("android-0.1.1")}&entry.697050391=$lastDone"
         openUrl(url)
     }
     private fun rateClicked() {
@@ -400,25 +499,27 @@ class MainActivity : Activity() {
     }
     private fun log(msg: String, level: String = "info") {
         // Logs contain counts/status only, never cookies, tokens or captions.
+        if (msg == lastLogLine) return
+        lastLogLine = msg
         val prefix = when (level) { "error" -> "✕ "; "warn" -> "! "; "success" -> "✓ "; else -> "• " }
         logText.append(prefix + msg + "\n")
         logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
     }
     private fun setRunningUi(on: Boolean) {
         running = on
-        startBtn.isEnabled = !on; pauseBtn.isEnabled = on; cancelBtn.isEnabled = on
-        if (!on) { paused = false; pauseBtn.text = getString(R.string.pause) }
-    }
-
-    inner class Bridge {
-        // Minimal surface: one method, fixed event types, primitive fields only.
-        // Page scripts could spoof UI events; they cannot trigger native actions
-        // beyond updating labels, which is why no command channel exists here.
-        @JavascriptInterface
-        fun post(json: String) {
-            val msg = try { JSONObject(json) } catch (e: Exception) { return }
-            runOnUiThread { handleEvent(msg) }
+        startBtn.isEnabled = UiRules.canStart(on, collectionsLoaded)
+        pauseBtn.isEnabled = on; cancelBtn.isEnabled = on
+        collectionSpinner.isEnabled = !on && collectionsLoaded
+        speedSpinner.isEnabled = !on; loadBtn.isEnabled = !on
+        selectToggleBtn.isEnabled = !on; downloadBtn.isEnabled = !on; unsaveSelBtn.isEnabled = !on
+        // Lock other tabs during a run: no Automation/Visual conflict.
+        tabButtons.forEachIndexed { idx, b ->
+            b.isEnabled = !on || idx == 1
+            b.alpha = if (!on || idx == 1) 1f else 0.4f
         }
+        if (on) sessionText.text = "Unsaving in progress. Other tabs locked until it finishes."
+        else if (loggedIn) sessionText.text = "Instagram: signed in as @$username. Collections ready."
+        if (!on) { paused = false; pauseBtn.text = getString(R.string.pause); cancelBtn.text = getString(R.string.cancel) }
     }
 
     private fun handleEvent(msg: JSONObject) {
@@ -426,29 +527,43 @@ class MainActivity : Activity() {
             "ready", "session" -> {
                 engineReady = true
                 val user = msg.optString("username")
-                sessionText.text = if (user.isNotEmpty()) "Instagram: signed in as @$user"
-                    else "Instagram: log in in the Instagram tab, then Load collections"
+                if (user.isNotEmpty()) {
+                    val firstDetect = !loggedIn
+                    loggedIn = true; username = user
+                    loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
+                    continueBtn.text = "Continue as @$user"
+                    sessionText.text = "Instagram: signed in as @$user"
+                    if (firstDetect && !collectionsLoaded && !collectionsLoading && !running) loadCollections()
+                } else if (!loggedIn) {
+                    sessionText.text = "Instagram: log in once below. Next time, one-tap continue."
+                }
             }
             "collections" -> {
+                collectionsLoading = false; collectionsLoaded = true
                 collections = msg.optJSONArray("collections") ?: JSONArray()
                 val names = (0 until collections.length()).map {
                     val c = collections.getJSONObject(it)
                     "${c.optString("name")} (${c.optString("count")})"
                 }
                 collectionSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+                collectionSpinner.isEnabled = !running
+                startBtn.isEnabled = UiRules.canStart(running, true)
                 statusText.text = "Collections loaded. Pick one and Start Unsaving."
                 log("Loaded ${collections.length()} collection(s).", "success")
                 renderCollectionsList()
                 val user = msg.optString("username")
-                if (user.isNotEmpty()) sessionText.text = "Instagram: signed in as @$user"
+                if (user.isNotEmpty()) { loggedIn = true; username = user
+                    loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
+                    continueBtn.text = "Continue as @$user"
+                    sessionText.text = "Instagram: signed in as @$user. Collections ready." }
             }
             "media" -> {
                 visualItems = msg.optJSONArray("items") ?: JSONArray()
-                visualTitle.text = "${visualItems.length()} posts - tap to select (${selectedIds.size} selected)"
+                updateSelectionUi()
                 visualGrid.adapter = VisualAdapter()
                 if (visualItems.length() == 0) log("No posts in this collection.", "warn")
             }
-            "started" -> { setRunningUi(true); statusText.text = "Unsaving... keep the app open."; log("Run started.") }
+            "started" -> { setRunningUi(true); statusText.text = "Unsaving in background. You can leave the app."; log("Run started.") }
             "progress" -> {
                 lastDone = msg.optInt("done")
                 val total = msg.optInt("total")
@@ -469,7 +584,7 @@ class MainActivity : Activity() {
                 val lifetime = prefs.getInt("lifetimeUnsaved", 0) + lastDone
                 prefs.edit().putInt("completedRuns", runs).putInt("lifetimeUnsaved", lifetime)
                     .putInt("lastDone", lastDone).apply()
-                selectedIds.clear()
+                selectedIds.clear(); updateSelectionUi()
                 maybeShowRating(lastDone)
             }
             "cancelled" -> {
@@ -485,6 +600,7 @@ class MainActivity : Activity() {
                 prefs.edit().putInt("lastDone", lastDone).apply()
             }
             "error" -> {
+                collectionsLoading = false
                 setRunningUi(false)
                 val err = msg.optString("text")
                 statusText.text = err
@@ -508,7 +624,7 @@ class MainActivity : Activity() {
             val c = collections.getJSONObject(i)
             val cover = c.optJSONArray("covers")?.optString(0) ?: ""
             val img = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(surface)
             }
@@ -517,8 +633,11 @@ class MainActivity : Activity() {
                 text(c.optString("name"), 16f, Color.WHITE, true),
                 text("${c.optString("count")} posts", 13f, muted)
             ).apply { setPadding(dp(12), 0, 0, 0) })
-            val itemCard = card(rowView)
-            itemCard.setOnClickListener { loadVisual(c.optString("id")) }
+            val itemCard = card(rowView).apply {
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8); bottomMargin = 0 }
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }
+            itemCard.setOnClickListener { if (!running) loadVisual(c.optString("id")) }
             collectionsList.addView(itemCard)
         }
         if (collections.length() == 0)
@@ -571,21 +690,22 @@ class MainActivity : Activity() {
             }
             frame.alpha = if (selected) 0.75f else 1f
             frame.setOnClickListener {
+                if (running) return@setOnClickListener
                 if (selectedIds.contains(id)) selectedIds.remove(id) else selectedIds.add(id)
-                visualTitle.text = "${visualItems.length()} posts - tap to select (${selectedIds.size} selected)"
+                updateSelectionUi()
                 notifyDataSetChanged()
             }
             return frame
         }
     }
 
-    override fun onPause() { super.onPause(); if (::web.isInitialized) web.onPause() }
+    override fun onPause() { super.onPause(); if (::web.isInitialized && !RunState.active) web.onPause() }
     override fun onResume() { super.onResume(); if (::web.isInitialized && panels[0].visibility == View.VISIBLE) web.onResume() }
     override fun onDestroy() {
-        if (::web.isInitialized) {
-            web.removeJavascriptInterface("ISCBridge")
-            web.stopLoading(); web.destroy()
-        }
+        EngineHost.activityListener = null
+        if (::web.isInitialized) (web.parent as? ViewGroup)?.removeView(web)
+        // Engine/WebView intentionally survive in EngineHost so background
+        // runs continue; only clear-session wipes it.
         io.shutdownNow()
         super.onDestroy()
     }

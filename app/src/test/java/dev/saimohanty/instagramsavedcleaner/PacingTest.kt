@@ -34,3 +34,36 @@ class RatingPromptTest {
         org.junit.Assert.assertFalse(RatingPrompt.shouldShow(2, 150, 10, 0, 0, now - 1000, now))
     }
 }
+
+class UiRulesTest {
+    @org.junit.Test fun selectAllToggle() {
+        org.junit.Assert.assertFalse(UiRules.allSelected(0, 0))
+        org.junit.Assert.assertFalse(UiRules.allSelected(108, 120))
+        org.junit.Assert.assertTrue(UiRules.allSelected(120, 120))
+    }
+    @org.junit.Test fun runLock() {
+        org.junit.Assert.assertFalse(UiRules.canStart(true, true))
+        org.junit.Assert.assertFalse(UiRules.canStart(false, false))
+        org.junit.Assert.assertTrue(UiRules.canStart(false, true))
+        org.junit.Assert.assertFalse(UiRules.tabEnabled(true, 0))
+        org.junit.Assert.assertTrue(UiRules.tabEnabled(true, 1))
+        org.junit.Assert.assertFalse(UiRules.tabEnabled(true, 2))
+        org.junit.Assert.assertTrue(UiRules.tabEnabled(false, 2))
+    }
+}
+
+class RunMachineTest {
+    @org.junit.Test fun backgroundRunLifecycle() {
+        var p = RunMachine.Phase.IDLE
+        p = RunMachine.next(p, "started"); org.junit.Assert.assertTrue(RunMachine.isActive(p))
+        p = RunMachine.next(p, "paused"); org.junit.Assert.assertEquals(RunMachine.Phase.PAUSED, p)
+        p = RunMachine.next(p, "resumed"); org.junit.Assert.assertEquals(RunMachine.Phase.RUNNING, p)
+        p = RunMachine.next(p, "finished"); org.junit.Assert.assertTrue(RunMachine.isTerminal(p))
+        org.junit.Assert.assertFalse(RunMachine.isActive(p))
+    }
+    @org.junit.Test fun terminalStates() {
+        listOf("cancelled", "blocked", "error").forEach {
+            org.junit.Assert.assertTrue(RunMachine.isTerminal(RunMachine.next(RunMachine.Phase.RUNNING, it)))
+        }
+    }
+}

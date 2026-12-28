@@ -29,3 +29,13 @@ logs never contain cookies, tokens or post captions (counts/status only).
 ## Reporting
 Email saimohanty.dev@gmail.com. Please do not include your Instagram
 password or session cookies in reports; they are never needed.
+
+## Permissions (0.1.1)
+- INTERNET: instagram.com in the WebView.
+- FOREGROUND_SERVICE + FOREGROUND_SERVICE_DATA_SYNC: keep an active unsave
+  run alive in the background with a visible progress notification.
+- POST_NOTIFICATIONS (Android 13+, asked at run start): that notification.
+  Denying it does not stop the run.
+- WAKE_LOCK: partial, only during an active run so pacing timers are not
+  throttled with the screen off; released on finish/cancel/blocked.
+No other permissions. No analytics or third-party SDKs.
