@@ -542,6 +542,12 @@ class MainActivity : Activity() {
         lastLogLine = msg
         val prefix = when (level) { "error" -> "✕ "; "warn" -> "! "; "success" -> "✓ "; else -> "• " }
         logText.append(prefix + msg + "\n")
+        val lineCount = logText.lineCount
+        if (lineCount > 150) {
+            val editable = logText.editableText ?: (logText.text as? android.text.SpannableStringBuilder)
+            val excessEnd = logText.layout?.getLineStart(lineCount - 150) ?: -1
+            if (editable != null && excessEnd > 0) editable.delete(0, excessEnd)
+        }
         logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
     }
     private fun setRunningUi(on: Boolean, blocked: Boolean = false) {
@@ -559,7 +565,7 @@ class MainActivity : Activity() {
         }
         if (blocked) sessionText.text = "Run paused. Fix the issue in the Instagram tab if needed, then Resume."
         else if (on) sessionText.text = "Unsaving in progress. Other tabs locked until it finishes."
-        else if (loggedIn) sessionText.text = "Instagram: signed in as @$username. Collections ready."
+        else if (loggedIn) sessionText.text = if (username.isNotEmpty()) "Instagram: signed in as @$username. Collections ready." else "Instagram: signed in. Collections ready."
         else sessionText.text = "Instagram: log in once below. Next time, one-tap continue."
         if (!on) { paused = false; blockedState = false; pauseBtn.text = getString(R.string.pause); cancelBtn.text = getString(R.string.cancel) }
     }
@@ -586,12 +592,13 @@ class MainActivity : Activity() {
             "ready", "session" -> {
                 engineReady = true
                 val user = msg.optString("username")
-                if (user.isNotEmpty()) {
+                val hasAuth = msg.optBoolean("hasToken") && msg.optBoolean("actor")
+                if (user.isNotEmpty() || hasAuth) {
                     val firstDetect = !loggedIn
-                    loggedIn = true; username = user
+                    loggedIn = true; if (user.isNotEmpty()) username = user
                     loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
-                    continueBtn.text = "Continue as @$user"
-                    sessionText.text = "Instagram: signed in as @$user"
+                    continueBtn.text = if (username.isNotEmpty()) "Continue as @$username" else "Continue"
+                    sessionText.text = if (username.isNotEmpty()) "Instagram: signed in as @$username" else "Instagram: signed in"
                     if (firstDetect && !collectionsLoaded && !collectionsLoading && !running) loadCollections()
                 } else if (!loggedIn) {
                     sessionText.text = "Instagram: log in once below. Next time, one-tap continue."
@@ -778,6 +785,20 @@ class MainActivity : Activity() {
         // runs continue; only clear-session wipes it.
         io.shutdownNow()
         super.onDestroy()
+    }
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.action == android.view.MotionEvent.ACTION_DOWN && ::logText.isInitialized && logText.hasSelection()) {
+            val r = android.graphics.Rect()
+            if (logText.getGlobalVisibleRect(r)) {
+                val pad = dp(24)
+                r.inset(-pad, -pad)
+                if (!r.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                    (logText.text as? android.text.Spannable)?.let { android.text.Selection.removeSelection(it) }
+                    logText.clearFocus()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
