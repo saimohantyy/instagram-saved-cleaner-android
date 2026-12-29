@@ -560,7 +560,25 @@ class MainActivity : Activity() {
         if (blocked) sessionText.text = "Run paused. Fix the issue in the Instagram tab if needed, then Resume."
         else if (on) sessionText.text = "Unsaving in progress. Other tabs locked until it finishes."
         else if (loggedIn) sessionText.text = "Instagram: signed in as @$username. Collections ready."
+        else sessionText.text = "Instagram: log in once below. Next time, one-tap continue."
         if (!on) { paused = false; blockedState = false; pauseBtn.text = getString(R.string.pause); cancelBtn.text = getString(R.string.cancel) }
+    }
+    private fun removeUnsavedFromVisual(msg: JSONObject, clearSelection: Boolean) {
+        val arr = msg.optJSONArray("unsavedIds")
+        if (arr != null && arr.length() > 0) {
+            val removed = hashSetOf<String>()
+            for (i in 0 until arr.length()) removed.add(arr.optString(i))
+            val kept = JSONArray()
+            for (i in 0 until visualItems.length()) {
+                val item = visualItems.getJSONObject(i)
+                if (!removed.contains(item.optString("id"))) kept.put(item)
+            }
+            visualItems = kept
+            selectedIds.removeAll(removed)
+        }
+        if (clearSelection) selectedIds.clear()
+        updateSelectionUi()
+        (visualGrid.adapter as? VisualAdapter)?.notifyDataSetChanged()
     }
 
     private fun handleEvent(msg: JSONObject) {
@@ -625,7 +643,7 @@ class MainActivity : Activity() {
                 val lifetime = prefs.getInt("lifetimeUnsaved", 0) + lastDone
                 prefs.edit().putInt("completedRuns", runs).putInt("lifetimeUnsaved", lifetime)
                     .putInt("lastDone", lastDone).apply()
-                selectedIds.clear(); updateSelectionUi()
+                removeUnsavedFromVisual(msg, clearSelection = true)
                 maybeShowRating(lastDone)
             }
             "cancelled" -> {
@@ -634,6 +652,7 @@ class MainActivity : Activity() {
                 statusText.text = "Cancelled. Unsaved $lastDone so far, progress saved."
                 log("Cancelled after $lastDone unsaves. No further posts will be unsaved.", "warn")
                 prefs.edit().putInt("lastDone", lastDone).apply()
+                removeUnsavedFromVisual(msg, clearSelection = false)
             }
             "blocked" -> {
                 // Circuit breaker: run stays alive paused at exact progress.
