@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private var lastDone = 0
     private var engineReady = false
     private var loggedIn = false
+    private var postLoginReloaded = false
     private var username = ""
     private var collectionsLoaded = false
     private var collectionsLoading = false
@@ -372,6 +373,20 @@ class MainActivity : Activity() {
                 // never handed to external apps.
                 return !(url.scheme == "https" && Pacing.isInstagramHost(url.host))
             }
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (loggedIn || postLoginReloaded) return
+                val parsed = Uri.parse(url)
+                if (!Pacing.isInstagramHost(parsed.host)) return
+                val path = parsed.path ?: ""
+                if (path.startsWith("/accounts/login") || path.startsWith("/accounts/emailsignup")) return
+                val cookies = CookieManager.getInstance().getCookie("https://www.instagram.com") ?: ""
+                if (cookies.contains("sessionid=")) {
+                    postLoginReloaded = true
+                    sessionText.text = "Instagram: signed in. Loading collections..."
+                    view.reload()
+                }
+            }
             override fun onPageFinished(view: WebView, url: String) {
                 if (Pacing.isInstagramHost(Uri.parse(url).host)) {
                     injectEngine()
@@ -471,7 +486,7 @@ class MainActivity : Activity() {
             CookieManager.getInstance().flush()
             web.clearCache(true); web.clearHistory(); web.clearFormData()
             WebStorage.getInstance().deleteAllData()
-            engineReady = false; loggedIn = false; username = ""
+            engineReady = false; loggedIn = false; postLoginReloaded = false; username = ""
             collectionsLoaded = false; collectionsLoading = false
             loginCard.visibility = View.VISIBLE; sessionBar.visibility = View.GONE
             startBtn.isEnabled = false
