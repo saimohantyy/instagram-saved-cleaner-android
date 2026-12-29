@@ -58,7 +58,7 @@ class UnsavingService : Service() {
                 acquireWakeLock()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startForegroundCompat(n: Notification) {
