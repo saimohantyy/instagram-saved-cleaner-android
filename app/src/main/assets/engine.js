@@ -10,6 +10,7 @@
   var UNSAVE_DOC_ID = "27203919972607144";
   var COLLECTION_DOC_ID = "30136462645946287";
   var clientMutationId = 0;
+  var cachedUsername = "";
   var state = { running: false, paused: false, cancelled: false, blocked: false, generation: 0, pending: null, currentDone: 0, cancelPosted: false };
   var activeControllers = [];
   // Retry/circuit-breaker policy, mirrored in RetryPolicy (Pacing.kt).
@@ -38,8 +39,29 @@
   function getLsd() { return pageToken([/"LSD",\[\],\{"token":"([^"]+)"/, /"lsd":"([^"]+)"/]); }
   function getActorId() { return pageToken([/"actor_id":"(\d+)"/, /"USER_ID":"(\d+)"/, /"IG_USER_EIMU":"(\d+)"/]); }
   function getUsername() {
-    return pageToken([/"viewer":\{[^}]*"username":"([^"]+)"/,
-      /"username":"([^"]+)","is_private":(?:false|true),"is_verified":[^}]*"profile_pic_url"/]);
+    if (cachedUsername) return cachedUsername;
+    var u = pageToken([
+      /"viewer":\{[^}]{0,300}"username":"([^"]+)"/,
+      /"username":"([^"]+)","is_private":(?:false|true),"is_verified":[^}]*"profile_pic_url"/
+    ]);
+    if (u) cachedUsername = u;
+    return u;
+  }
+  async function resolveUsername() {
+    var u = getUsername();
+    if (u) return u;
+    if (!getActorId() && document.cookie.indexOf("ds_user_id=") < 0) return "";
+    try {
+      var res = await fetchTimeout("/api/v1/accounts/current_user/?edit=true", { headers: headers(), credentials: "include" }, 10000);
+      if (res.ok) {
+        var json = await res.json();
+        if (json && json.user && json.user.username) {
+          cachedUsername = json.user.username;
+          return cachedUsername;
+        }
+      }
+    } catch (e) { /* fallback to empty */ }
+    return "";
   }
   function getCsrfToken() {
     var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
@@ -238,15 +260,19 @@
   // returns blocked with index pointing at the failed post (not skipped,
   // not counted), so Resume retries exactly there. Done count is exact:
   // only confirmed unsaves increment it.
-  async function unsaveIds(ids, speed, gen, ctx) {
+  async function unsaveIds(ids, speed, gen, ctx, metaMap) {
     var consecutive = 0;
     for (var i = ctx.index; i < ids.length; i++) {
       if (state.cancelled || gen !== state.generation) return { done: ctx.done, index: i, cancelled: true };
       await waitWhilePaused(gen);
+      var meta = metaMap && metaMap[ids[i]];
+      var label = (meta && meta.author ? "by @" + meta.author : "") + (meta && meta.code ? " (p/" + meta.code + ")" : "");
+      post("log", { text: "Unsaving post" + (label ? " " + label : "") + "...", level: "info" });
       var r = await unsaveWithRetry(ids[i], gen);
       if (r.ok) {
         ctx.done++; state.currentDone = ctx.done; consecutive = 0;
         post("progress", { done: ctx.done, total: ctx.total });
+        post("log", { text: "Unsaved post" + (label ? " " + label : "") + " (" + ctx.done + "/" + ctx.total + ")", level: "success" });
       } else if (r.kind === "cancelled") {
         return { done: ctx.done, index: i, cancelled: true };
       } else {
@@ -309,6 +335,7 @@
       while (!state.cancelled && gen === state.generation) {
         await waitWhilePaused(gen);
         if (!rs.ids) {
+          post("log", { text: "Fetching batch of saved posts...", level: "info" });
           var page = null; var pageErr = null;
           for (var attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
             try { page = await fetchCollectionMedia(collectionId, rs.cursor); pageErr = null; break; }
@@ -329,7 +356,16 @@
               pageErr ? pageErr.message : kindMessage("network"));
             return;
           }
-          rs.ids = page.items.map(function (m) { var media = m.media || m; return String(media.id || media.pk || ""); }).filter(Boolean);
+          rs.meta = rs.meta || {};
+          rs.ids = page.items.map(function (m) {
+            var media = m.media || m;
+            var id = String(media.id || media.pk || "");
+            if (id) rs.meta[id] = {
+              author: (media.user && media.user.username) || (media.owner && media.owner.username) || "",
+              code: media.code || media.shortcode || ""
+            };
+            return id;
+          }).filter(Boolean);
           rs.index = 0; rs.more = page.more_available;
           rs.nextCursor = page.next_max_id || "";
           if (!rs.ids.length) {
@@ -338,10 +374,10 @@
             rs.cursor = rs.nextCursor; await interruptibleSleep(3000, gen); continue;
           }
           emptyStreak = 0;
-          post("log", { text: "Selected " + rs.ids.length + " posts." });
+          post("log", { text: "Fetched " + rs.ids.length + " posts (total " + (rs.done + rs.ids.length) + "). Starting unsave batch..." });
         }
         var ctx = { done: rs.done, total: rs.done + (rs.ids.length - rs.index), index: rs.index };
-        var r = await unsaveIds(rs.ids, speed, gen, ctx);
+        var r = await unsaveIds(rs.ids, speed, gen, ctx, rs.meta);
         rs.done = r.done; rs.index = r.index;
         if (r.blocked) {
           tripBlocked({ mode: "automation", collectionId: collectionId, speed: speed, gen: gen, ctx: ctx, resumeState: rs }, r.reason);
@@ -350,6 +386,7 @@
         if (r.cancelled) break;
         rs.ids = null; rs.index = 0;
         if (!rs.more) break;
+        post("log", { text: "Advancing to next batch...", level: "info" });
         // All-posts feed refills from the top as items are removed; custom
         // collections paginate by cursor.
         rs.cursor = collectionId === "ALL_MEDIA_AUTO_COLLECTION" ? "" : (rs.nextCursor || "");
@@ -366,8 +403,9 @@
   }
 
   window.ISC = {
-    status: function () {
-      post("session", { username: getUsername() || "", hasToken: !!getFbDtsg(), actor: !!getActorId() });
+    status: async function () {
+      var username = await resolveUsername();
+      post("session", { username: username || "", hasToken: !!getFbDtsg(), actor: !!getActorId() });
     },
     collections: async function () {
       try {
@@ -380,8 +418,8 @@
           count: feed.more_available ? items.length + "+" : String(items.length), covers: covers
         }];
         // Custom collections: read links from the Saved page (REST list is gone).
+        var username = await resolveUsername();
         try {
-          var username = getUsername();
           if (username) {
             var pageRes = await fetch("/" + username + "/saved/", { credentials: "include" });
             if (pageRes.ok) {
@@ -404,7 +442,7 @@
         } catch (e) {
           post("log", { text: "Could not load custom collections: " + e.message + " All posts is still available.", level: "warn" });
         }
-        post("collections", { collections: collections, username: getUsername() || "" });
+        post("collections", { collections: collections, username: username || "" });
       } catch (err) { post("error", { text: err.message }); }
     },
     media: async function (collectionId, maxId) {
