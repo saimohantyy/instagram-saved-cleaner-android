@@ -1,0 +1,179 @@
+# Auto-release: every merge/push to main that touches the app builds a debug
+# APK on GitHub Actions and publishes it as a GitHub Release, so the APK in
+# Releases is always built by GitHub from the exact commit on main.
+#
+# Signing (important): a CI runner is ephemeral, so without a secret each run
+# generates a fresh debug keystore and the APK signature changes every
+# release. Android then refuses to install the new APK over the old one
+# (users must uninstall first, losing the Instagram session).
+# Fix: store the existing debug keystore as a repo secret once:
+#   base64 -w0 .local/debug.keystore | gh secret set ISC_DEBUG_KEYSTORE_BASE64
+# The keystore must use the standard debug credentials Gradle expects
+# (store password "android", alias "androiddebugkey", key password "android"),
+# which the project's .local/debug.keystore already does. Never commit the
+# keystore itself. Full steps: docs/CI-RELEASE.md.
+# If the secret is absent the build still runs and the release notes warn
+# that the signature may differ from previous releases.
+#
+# Versioning: versionName/versionCode are read from app/build.gradle.
+# Tag is v<versionName> when free, otherwise v<versionName>-build.<run_number>
+# so repeated merges without a version bump still release instead of failing.
+
+name: Auto release on main
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "build.gradle"
+      - "settings.gradle"
+      - "gradle.properties"
+      - "gradle/**"
+      - "gradlew"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Queue releases instead of cancelling: a cancelled run could leave a tag
+# without a release or skip a merged change entirely.
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The repo gradlew is a stub that runs `java -jar gradle-wrapper.jar`,
+      # but the wrapper jar has no Main-Class manifest entry, so ./gradlew
+      # fails. Invoke the wrapper main class explicitly until gradlew is
+      # regenerated with `gradle wrapper`.
+      GRADLE: java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain
+    steps:
+      - name: Check out main with tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK 35
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+          accept-android-sdk-licenses: true
+
+      - name: Restore debug keystore from secret (stable signature)
+        id: keystore
+        env:
+          ISC_DEBUG_KEYSTORE_BASE64: ${{ secrets.ISC_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ISC_DEBUG_KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android" .local
+            printf '%s' "$ISC_DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
+            cp "$HOME/.android/debug.keystore" .local/debug.keystore
+            echo "signed=stable" >> "$GITHUB_OUTPUT"
+            echo "Debug keystore restored from secret; signature matches previous releases."
+          else
+            echo "signed=ephemeral" >> "$GITHUB_OUTPUT"
+            echo "::warning::ISC_DEBUG_KEYSTORE_BASE64 secret not set. This APK gets a fresh debug signature; users may need to uninstall the previous version before installing. See docs/CI-RELEASE.md."
+          fi
+
+      - name: Derive version and release tag
+        id: version
+        run: |
+          VERSION_NAME=$(grep -E "versionName" app/build.gradle | head -1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
+          VERSION_CODE=$(grep -E "versionCode" app/build.gradle | head -1 | sed -E "s/[^0-9]*([0-9]+).*/\1/")
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not parse versionName from app/build.gradle"
+            exit 1
+          fi
+          TAG="v${VERSION_NAME}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG="v${VERSION_NAME}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG="${TAG}.${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ${TAG} (versionName ${VERSION_NAME}, versionCode ${VERSION_CODE})"
+
+      - name: Unit tests
+        run: $GRADLE testDebugUnitTest --stacktrace
+
+      - name: Lint (non-blocking)
+        continue-on-error: true
+        run: $GRADLE lintDebug
+
+      - name: Build debug APK
+        run: $GRADLE assembleDebug --stacktrace
+
+      - name: Package APK and checksum
+        id: apk
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          SRC="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$SRC"
+          APK="instagram-saved-cleaner-android-${TAG}-debug.apk"
+          cp "$SRC" "$APK"
+          SHA256=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "apk=${APK}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+          echo "SHA-256: ${SHA256}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK: ${{ steps.apk.outputs.apk }}
+          SHA256: ${{ steps.apk.outputs.sha256 }}
+          SIGNED: ${{ steps.keystore.outputs.signed }}
+        run: |
+          if [ "$SIGNED" = "stable" ]; then
+            SIGN_NOTE="Signed with the project's stable debug key, so it installs over previous releases."
+          else
+            SIGN_NOTE="WARNING: built without the stable signing secret, so the signature may differ from previous releases. If install-over fails, uninstall the old version first (Instagram login will be needed again)."
+          fi
+          {
+            echo "Auto-release built by GitHub Actions from main."
+            echo
+            echo "- Version: ${VERSION_NAME} (versionCode ${VERSION_CODE})"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "Latest commit:"
+            echo '```'
+            git log -1 --pretty=%B
+            echo '```'
+            echo
+            echo "Install: download the APK below on your Android phone, open it, allow install from your browser/files app."
+            echo
+            echo "Debug-signed test build. Login happens inside Instagram's own page in the app; the app never sees or stores your password. Safe Mode pacing is on by default."
+            echo
+            echo "${SIGN_NOTE}"
+            echo
+            echo "SHA-256: ${SHA256}"
+          } > release-notes.md
+          gh release create "$TAG" "$APK" \
+            --target "$GITHUB_SHA" \
+            --title "Instagram Saved Cleaner for Android ${TAG} (debug test build)" \
+            --notes-file release-notes.md \
+            --prerelease
+          echo "Released ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
