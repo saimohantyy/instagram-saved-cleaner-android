@@ -76,6 +76,8 @@ class MainActivity : Activity() {
     private var username = ""
     private var collectionsLoaded = false
     private var collectionsLoading = false
+    private var collectionsAutoAttempts = 0
+    private var lastLoggedDone = 0
     private var currentPanel = 0
     private var lastLogLine = ""
     private lateinit var headerBox: LinearLayout
@@ -215,7 +217,7 @@ class MainActivity : Activity() {
         statusText = text("Load collections to begin.", 14f, muted)
         progressText = text("", 20f, Color.WHITE, true)
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = false; max = 100; progress = 0 }
-        logText = text("", 12f, muted).apply { setTextIsSelectable(true) }
+        logText = text("", 12f, muted).apply { setTextIsSelectable(false); isLongClickable = false }
         logScroll = ScrollView(this).apply {
             addView(logText); layoutParams = LinearLayout.LayoutParams(-1, dp(120))
         }
@@ -346,6 +348,25 @@ class MainActivity : Activity() {
             b.background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (idx == i) accent else surface) }
         }
         if (i == 0 || running) EngineHost.keepAlive() else web.onPause()
+        if ((i == 1 || i == 2) && hasSessionCookie()) onLoginDetected(autoLoad = true)
+    }
+    private fun hasSessionCookie(): Boolean {
+        val cookies = CookieManager.getInstance().getCookie("https://www.instagram.com") ?: ""
+        return cookies.contains("sessionid=")
+    }
+    private fun onLoginDetected(autoLoad: Boolean) {
+        val first = !loggedIn
+        loggedIn = true
+        loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
+        continueBtn.text = if (username.isNotEmpty()) "Continue as @$username" else "Continue"
+        if (!running) sessionText.text = if (username.isNotEmpty()) "Instagram: signed in as @$username" else "Instagram: signed in"
+        if (first) log("Login detected. Loading collections automatically...", "success")
+        if (autoLoad) maybeAutoLoadCollections()
+    }
+    private fun maybeAutoLoadCollections() {
+        if (!UiRules.shouldAutoLoad(loggedIn || hasSessionCookie(), collectionsLoaded, collectionsLoading, running)) return
+        if (!engineReady) { injectEngine(); web.postDelayed({ maybeAutoLoadCollections() }, 900); return }
+        loadCollections(auto = true)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -375,24 +396,26 @@ class MainActivity : Activity() {
             }
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (loggedIn || postLoginReloaded) return
                 val parsed = Uri.parse(url)
                 if (!Pacing.isInstagramHost(parsed.host)) return
                 val path = parsed.path ?: ""
                 if (path.startsWith("/accounts/login") || path.startsWith("/accounts/emailsignup")) return
-                val cookies = CookieManager.getInstance().getCookie("https://www.instagram.com") ?: ""
-                if (cookies.contains("sessionid=")) {
-                    postLoginReloaded = true
-                    sessionText.text = "Instagram: signed in. Loading collections..."
-                    view.reload()
+                if (hasSessionCookie()) {
+                    // Cookie presence is the reliable login signal; username/token
+                    // scraping from SPA HTML often finds nothing after login.
+                    onLoginDetected(autoLoad = false)
+                    if (!postLoginReloaded) {
+                        postLoginReloaded = true
+                        sessionText.text = "Instagram: signed in. Loading collections..."
+                        engineReady = false
+                        view.reload() // onPageFinished then auto-loads collections
+                    } else maybeAutoLoadCollections()
                 }
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (Pacing.isInstagramHost(Uri.parse(url).host)) {
                     injectEngine()
-                    // Persisted session? Presence check only, value never read/logged.
-                    val cookies = CookieManager.getInstance().getCookie("https://www.instagram.com") ?: ""
-                    if (cookies.contains("sessionid=") && !loggedIn) js("ISC.status()")
+                    if (hasSessionCookie()) { onLoginDetected(autoLoad = false); web.postDelayed({ maybeAutoLoadCollections() }, 700) }
                 }
             }
         }
@@ -407,8 +430,9 @@ class MainActivity : Activity() {
         1 -> Pacing.NORMAL_MS; 2 -> Pacing.TURBO_MS; else -> Pacing.SAFE_MS
     }
 
-    private fun loadCollections() {
+    private fun loadCollections(auto: Boolean = false) {
         if (collectionsLoading || running) return
+        if (!auto) collectionsAutoAttempts = 0
         collectionsLoading = true
         statusText.text = getString(R.string.loading_collections)
         log("Loading collections...")
@@ -425,6 +449,9 @@ class MainActivity : Activity() {
     }
     private fun startAutomation() {
         if (running) return
+        lastLoggedDone = 0
+        setRunningUi(true)
+        log("Automation run starting. Speed delay ${speedMs()}ms per post (Safe Mode pacing).")
         beginBackgroundRun()
         val pos = collectionSpinner.selectedItemPosition
         if (pos >= 0 && pos < collections.length())
@@ -457,6 +484,8 @@ class MainActivity : Activity() {
     private fun unsaveSelected() {
         if (running) return
         if (selectedIds.isEmpty()) { log("Select at least one post first.", "warn"); return }
+        lastLoggedDone = 0; setRunningUi(true)
+        log("Visual run starting. Selected ${selectedIds.size} posts. Speed delay ${speedMs()}ms per post.")
         beginBackgroundRun()
         showPanel(1)
         js("ISC.unsaveSelected(${JSONObject.quote(JSONArray(selectedIds).toString())}, ${speedMs()})")
@@ -486,7 +515,7 @@ class MainActivity : Activity() {
             CookieManager.getInstance().flush()
             web.clearCache(true); web.clearHistory(); web.clearFormData()
             WebStorage.getInstance().deleteAllData()
-            engineReady = false; loggedIn = false; postLoginReloaded = false; username = ""
+            engineReady = false; loggedIn = false; postLoginReloaded = false; username = ""; collectionsLoaded = false; collectionsAutoAttempts = 0
             collectionsLoaded = false; collectionsLoading = false
             loginCard.visibility = View.VISIBLE; sessionBar.visibility = View.GONE
             startBtn.isEnabled = false
@@ -553,10 +582,14 @@ class MainActivity : Activity() {
     private fun setRunningUi(on: Boolean, blocked: Boolean = false) {
         running = on
         startBtn.isEnabled = UiRules.canStart(on, collectionsLoaded)
+        startBtn.alpha = if (startBtn.isEnabled) 1f else 0.35f
+        startBtn.text = if (on) "Running..." else getString(R.string.start_unsaving)
         pauseBtn.isEnabled = on; cancelBtn.isEnabled = on
+        pauseBtn.alpha = if (on) 1f else 0.35f; cancelBtn.alpha = if (on) 1f else 0.35f
         collectionSpinner.isEnabled = !on && collectionsLoaded
         speedSpinner.isEnabled = !on; loadBtn.isEnabled = !on
         selectToggleBtn.isEnabled = !on; downloadBtn.isEnabled = !on; unsaveSelBtn.isEnabled = !on
+        loadBtn.alpha = if (on) 0.35f else 1f; unsaveSelBtn.alpha = if (on) 0.35f else 1f
         // Lock other tabs during a run: no Automation/Visual conflict.
         tabButtons.forEachIndexed { idx, b ->
             val en = UiRules.tabEnabled(on, idx, blocked)
@@ -593,13 +626,14 @@ class MainActivity : Activity() {
                 engineReady = true
                 val user = msg.optString("username")
                 val hasAuth = msg.optBoolean("hasToken") && msg.optBoolean("actor")
-                if (user.isNotEmpty() || hasAuth) {
+                if (user.isNotEmpty() || hasAuth || hasSessionCookie() || msg.optBoolean("hasSession")) {
                     val firstDetect = !loggedIn
                     loggedIn = true; if (user.isNotEmpty()) username = user
                     loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
                     continueBtn.text = if (username.isNotEmpty()) "Continue as @$username" else "Continue"
                     sessionText.text = if (username.isNotEmpty()) "Instagram: signed in as @$username" else "Instagram: signed in"
-                    if (firstDetect && !collectionsLoaded && !collectionsLoading && !running) loadCollections()
+                    if (firstDetect) log("Login detected. Loading collections automatically...", "success")
+                    maybeAutoLoadCollections()
                 } else if (!loggedIn) {
                     sessionText.text = "Instagram: log in once below. Next time, one-tap continue."
                 }
@@ -615,7 +649,11 @@ class MainActivity : Activity() {
                 collectionSpinner.isEnabled = !running
                 startBtn.isEnabled = UiRules.canStart(running, true)
                 statusText.text = "Collections loaded. Pick one and Start Unsaving."
-                log("Loaded ${collections.length()} collection(s).", "success")
+                collectionsAutoAttempts = 0
+                loggedIn = true; loginCard.visibility = View.GONE; sessionBar.visibility = View.VISIBLE
+                val namesLog = (0 until collections.length()).joinToString(", ") { val c = collections.getJSONObject(it); "${c.optString("name")} (${c.optString("count")})" }
+                log("Loaded ${collections.length()} collection(s): $namesLog", "success")
+                if (username.isEmpty()) sessionText.text = "Instagram: signed in. Collections ready."
                 renderCollectionsList()
                 val user = msg.optString("username")
                 if (user.isNotEmpty()) { loggedIn = true; username = user
@@ -629,18 +667,22 @@ class MainActivity : Activity() {
                 visualGrid.adapter = VisualAdapter()
                 if (visualItems.length() == 0) log("No posts in this collection.", "warn")
             }
-            "started" -> { blockedState = false; setRunningUi(true); statusText.text = "Unsaving in background. You can leave the app."; log("Run started.") }
+            "started" -> { blockedState = false; setRunningUi(true); statusText.text = "Unsaving in background. You can leave the app."; log("Run started. Live per-post logs below.") }
             "progress" -> {
                 lastDone = msg.optInt("done")
                 val total = msg.optInt("total")
                 progressText.text = if (total > 0) "Unsaved $lastDone of $total" else "Unsaved $lastDone"
+                if (UiRules.shouldLogProgress(lastLoggedDone, lastDone)) {
+                    lastLoggedDone = lastDone
+                    log(if (total > 0) "Unsaved $lastDone/$total posts." else "Unsaved $lastDone posts.", "success")
+                }
                 if (total > 0) progressBar.progress = (lastDone * 100 / total)
                 prefs.edit().putInt("lastDone", lastDone).apply()
             }
             "status" -> statusText.text = msg.optString("text")
             "log" -> log(msg.optString("text"), msg.optString("level", "info"))
-            "paused" -> { paused = true; pauseBtn.text = getString(R.string.resume); statusText.text = "Paused." }
-            "resumed" -> { paused = false; blockedState = false; setRunningUi(true); pauseBtn.text = getString(R.string.pause); statusText.text = "Unsaving..." }
+            "paused" -> { paused = true; pauseBtn.text = getString(R.string.resume); statusText.text = "Paused."; log("Paused at $lastDone unsaved.", "warn") }
+            "resumed" -> { paused = false; blockedState = false; setRunningUi(true); pauseBtn.text = getString(R.string.pause); statusText.text = "Unsaving..."; log("Resumed at $lastDone unsaved.", "success") }
             "finished" -> {
                 setRunningUi(false); lastDone = msg.optInt("done")
                 progressText.text = "Unsaved $lastDone posts."
@@ -673,7 +715,15 @@ class MainActivity : Activity() {
                 prefs.edit().putInt("lastDone", lastDone).apply()
             }
             "error" -> {
+                val wasLoadingCollections = collectionsLoading
                 collectionsLoading = false
+                if (wasLoadingCollections && !running && collectionsAutoAttempts < 2 && hasSessionCookie()) {
+                    collectionsAutoAttempts++
+                    val delay = if (collectionsAutoAttempts == 1) 2000L else 5000L
+                    log("Collections auto-load failed, retrying in ${delay / 1000}s (attempt ${collectionsAutoAttempts + 1}/3)...", "warn")
+                    web.postDelayed({ maybeAutoLoadCollections() }, delay)
+                    return
+                }
                 setRunningUi(false)
                 val err = msg.optString("text")
                 statusText.text = err

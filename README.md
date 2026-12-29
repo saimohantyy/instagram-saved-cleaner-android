@@ -62,6 +62,12 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
 
 ## Changelog
+- 0.1.5: login detection now uses session cookie presence (username/token
+  scraping missed SPA logins, subtitle stayed "log in once" and collections
+  never auto-loaded). Collections auto-load after login and on entering
+  Automation/Visual, with retry backoff. Live per-post logs (unsaving/unsaved
+  each post with count), Start visibly disabled mid-run, logs non-selectable
+  so no stuck Copy/Select toolbar.
 - 0.1.4: merged PR #2 auto-reload after login. After Instagram SPA login
   completes, the WebView reloads once so the session is detected and
   collections load automatically without a manual reload. CI now creates

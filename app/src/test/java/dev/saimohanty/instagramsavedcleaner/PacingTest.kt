@@ -99,3 +99,18 @@ class RetryPolicyTest {
         org.junit.Assert.assertFalse(UiRules.tabEnabled(true, 0, blocked = false))
     }
 }
+
+class AutoLoadAndLogTest {
+    @org.junit.Test fun autoLoadOnlyWhenLoggedInAndIdle() {
+        org.junit.Assert.assertTrue(UiRules.shouldAutoLoad(true, false, false, false))
+        org.junit.Assert.assertFalse(UiRules.shouldAutoLoad(false, false, false, false))
+        org.junit.Assert.assertFalse(UiRules.shouldAutoLoad(true, true, false, false))
+        org.junit.Assert.assertFalse(UiRules.shouldAutoLoad(true, false, true, false))
+        org.junit.Assert.assertFalse(UiRules.shouldAutoLoad(true, false, false, true))
+    }
+    @org.junit.Test fun perPostLogOnEveryIncrement() {
+        org.junit.Assert.assertTrue(UiRules.shouldLogProgress(0, 1))
+        org.junit.Assert.assertTrue(UiRules.shouldLogProgress(59, 60))
+        org.junit.Assert.assertFalse(UiRules.shouldLogProgress(60, 60))
+    }
+}

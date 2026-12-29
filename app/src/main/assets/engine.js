@@ -273,7 +273,7 @@
         ctx.done++; state.currentDone = ctx.done; consecutive = 0;
         state.unsavedIds.push(ids[i]);
         post("progress", { done: ctx.done, total: ctx.total });
-        post("log", { text: "Unsaved post" + (label ? " " + label : "") + " (" + ctx.done + "/" + ctx.total + ")", level: "success" });
+        post("log", { text: "Unsaved post" + (label ? " " + label : "") + ".", level: "success" });
       } else if (r.kind === "cancelled") {
         return { done: ctx.done, index: i, cancelled: true };
       } else {
@@ -337,7 +337,8 @@
       while (!state.cancelled && gen === state.generation) {
         await waitWhilePaused(gen);
         if (!rs.ids) {
-          post("log", { text: "Fetching batch of saved posts...", level: "info" });
+          rs.batch = (rs.batch || 0) + 1;
+          post("log", { text: "Fetching batch " + rs.batch + " of saved posts...", level: "info" });
           var page = null; var pageErr = null;
           for (var attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
             try { page = await fetchCollectionMedia(collectionId, rs.cursor); pageErr = null; break; }
@@ -376,7 +377,8 @@
             rs.cursor = rs.nextCursor; await interruptibleSleep(3000, gen); continue;
           }
           emptyStreak = 0;
-          post("log", { text: "Fetched " + rs.ids.length + " posts (total " + (rs.done + rs.ids.length) + "). Starting unsave batch..." });
+          post("progress", { done: rs.done, total: rs.done + rs.ids.length });
+          post("log", { text: "Batch " + rs.batch + ": fetched " + rs.ids.length + " posts, total now " + (rs.done + rs.ids.length) + ". Unsaving batch " + rs.batch + "...", level: "success" });
         }
         var ctx = { done: rs.done, total: rs.done + (rs.ids.length - rs.index), index: rs.index };
         var r = await unsaveIds(rs.ids, speed, gen, ctx, rs.meta);
@@ -388,7 +390,7 @@
         if (r.cancelled) break;
         rs.ids = null; rs.index = 0;
         if (!rs.more) break;
-        post("log", { text: "Advancing to next batch...", level: "info" });
+        post("log", { text: "Batch " + (rs.batch || 1) + " complete (" + rs.done + " unsaved so far). Fetching next batch...", level: "success" });
         // All-posts feed refills from the top as items are removed; custom
         // collections paginate by cursor.
         rs.cursor = collectionId === "ALL_MEDIA_AUTO_COLLECTION" ? "" : (rs.nextCursor || "");
@@ -407,7 +409,7 @@
   window.ISC = {
     status: async function () {
       var username = await resolveUsername();
-      post("session", { username: username || "", hasToken: !!getFbDtsg(), actor: !!getActorId() });
+      post("session", { username: username || "", hasToken: !!getFbDtsg(), actor: !!getActorId(), hasSession: document.cookie.indexOf("ds_user_id=") >= 0 });
     },
     collections: async function () {
       try {

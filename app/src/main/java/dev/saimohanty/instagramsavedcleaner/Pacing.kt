@@ -23,6 +23,9 @@ object UiRules {
     fun allSelected(selected: Int, total: Int): Boolean = total > 0 && selected >= total
     fun canStart(running: Boolean, collectionsLoaded: Boolean): Boolean =
         !running && collectionsLoaded
+    fun shouldAutoLoad(loggedIn: Boolean, loaded: Boolean, loading: Boolean, running: Boolean): Boolean =
+        loggedIn && !loaded && !loading && !running
+    fun shouldLogProgress(lastLogged: Int, done: Int): Boolean = done > lastLogged
     fun tabEnabled(running: Boolean, tabIndex: Int, blocked: Boolean = false): Boolean =
         !running || tabIndex == 1 || (blocked && tabIndex == 0)
 }
