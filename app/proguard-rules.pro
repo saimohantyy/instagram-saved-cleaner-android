@@ -1,2 +1,3 @@
 # JavascriptInterface bridge is called from injected JS by name.
--keepclassmembers class dev.saimohanty.instagramsavedcleaner.MainActivity$Bridge { public *; }
+-keepattributes *Annotation*
+-keepclassmembers class dev.saimohanty.instagramsavedcleaner.EngineHost$Bridge { public *; }

@@ -88,7 +88,9 @@ class MainActivity : Activity() {
     private lateinit var loadBtn: Button
     private var chromeHidden = false
     private val prefs by lazy { getSharedPreferences("isc", Context.MODE_PRIVATE) }
-    private val thumbCache = LruCache<String, Bitmap>(8 * 1024 * 1024)
+    private val thumbCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
     private val io = Executors.newFixedThreadPool(3)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -307,11 +309,22 @@ class MainActivity : Activity() {
         root.addView(spacer(8)); root.addView(tabRow)
         setContentView(root)
         EngineHost.activityListener = { msg -> runOnUiThread { handleEvent(msg) } }
-        if (RunState.active) { setRunningUi(true); showPanel(1)
+        if (RunState.active) {
+            val isBlocked = RunState.phase == RunMachine.Phase.BLOCKED
+            val isPaused = RunState.phase == RunMachine.Phase.PAUSED || isBlocked
+            blockedState = isBlocked; paused = isPaused; lastDone = RunState.done
+            setRunningUi(true, blocked = isBlocked)
+            if (isPaused) pauseBtn.text = getString(R.string.resume)
+            showPanel(1)
             progressText.text = "Unsaved ${RunState.done}" + if (RunState.total > 0) " of ${RunState.total}" else ""
-            statusText.text = "Run continuing in background. Progress live here and in notification."
-        } else showPanel(0)
-        restoreProgress()
+            if (RunState.total > 0) progressBar.progress = (RunState.done * 100 / RunState.total)
+            statusText.text = if (isBlocked) RunState.status.ifEmpty { "Paused at ${RunState.done} unsaved. Tap Resume to continue." }
+                else if (isPaused) "Paused."
+                else "Run continuing in background. Progress live here and in notification."
+        } else {
+            showPanel(0)
+            restoreProgress()
+        }
         if (web.url == null) web.loadUrl("https://www.instagram.com/accounts/login/")
         else if (!loggedIn) js("ISC.status()")
     }
@@ -468,7 +481,11 @@ class MainActivity : Activity() {
         }
     }
     private fun openUrl(url: String) {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            log("No app available to open link.", "warn")
+        }
     }
     private fun openFeedback() {
         val url = "https://docs.google.com/forms/d/e/1FAIpQLScZg2iwmLnw5jUMkaL-wD1Y0IthiAeOrCvGB-ju5dWQ9-EMwg/viewform" +
@@ -626,6 +643,7 @@ class MainActivity : Activity() {
         }
     }
     private fun AlertDialogRetry(err: String) {
+        if (isFinishing || isDestroyed) return
         android.app.AlertDialog.Builder(this)
             .setTitle("Something went wrong")
             .setMessage(err)
@@ -659,18 +677,21 @@ class MainActivity : Activity() {
             collectionsList.addView(text("No collections yet. Load collections from Automation tab.", 14f, muted))
     }
     private fun loadThumb(url: String, target: ImageView) {
-        thumbCache.get(url)?.let { target.setImageBitmap(it); return }
+        thumbCache.get(url)?.let { target.tag = url; target.setImageBitmap(it); return }
+        target.setImageBitmap(null)
         target.tag = url
         io.execute {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = URL(url).openConnection() as HttpURLConnection
+                conn = URL(url).openConnection() as HttpURLConnection
                 conn.connectTimeout = 8000; conn.readTimeout = 8000
-                val bytes = conn.inputStream.readBytes()
+                val bytes = conn.inputStream.use { it.readBytes() }
                 val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@execute
                 thumbCache.put(url, bmp)
                 runOnUiThread { if (target.tag == url) target.setImageBitmap(bmp) }
             } catch (e: Exception) { /* placeholder stays */ }
+            finally { conn?.disconnect() }
         }
     }
 
