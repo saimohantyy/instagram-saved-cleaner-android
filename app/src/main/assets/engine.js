@@ -10,7 +10,7 @@
   var UNSAVE_DOC_ID = "27203919972607144";
   var COLLECTION_DOC_ID = "30136462645946287";
   var clientMutationId = 0;
-  var state = { running: false, paused: false, cancelled: false, blocked: false, generation: 0, pending: null, currentDone: 0, cancelPosted: false };
+  var state = { running: false, paused: false, cancelled: false, blocked: false, generation: 0, pending: null, currentDone: 0, cancelPosted: false, unsavedIds: [] };
   var activeControllers = [];
   // Retry/circuit-breaker policy, mirrored in RetryPolicy (Pacing.kt).
   var UNSAVE_TIMEOUT_MS = 30000;
@@ -246,6 +246,7 @@
       var r = await unsaveWithRetry(ids[i], gen);
       if (r.ok) {
         ctx.done++; state.currentDone = ctx.done; consecutive = 0;
+        state.unsavedIds.push(ids[i]);
         post("progress", { done: ctx.done, total: ctx.total });
       } else if (r.kind === "cancelled") {
         return { done: ctx.done, index: i, cancelled: true };
@@ -286,8 +287,9 @@
 
   function postCancelled(done) {
     if (state.cancelPosted) return;
+    var removed = state.unsavedIds.slice();
     state.cancelPosted = true; state.running = false; state.blocked = false; state.paused = false; state.pending = null;
-    post("cancelled", { done: done });
+    post("cancelled", { done: done, unsavedIds: removed });
   }
 
   async function visualLoop(ids, speed, gen, ctx) {
@@ -297,7 +299,7 @@
     if (r.blocked) { tripBlocked({ mode: "visual", ids: ids, speed: speed, gen: gen, ctx: ctx }, r.reason); return; }
     if (r.cancelled) { postCancelled(r.done); return; }
     state.running = false;
-    post("finished", { done: r.done });
+    post("finished", { done: r.done, unsavedIds: state.unsavedIds.slice() });
   }
 
   // rs: {done,cursor,ids,index,more} - ids/index carry a blocked page so
@@ -420,7 +422,7 @@
     },
     automation: async function (collectionId, speed) {
       if (state.running) return;
-      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0;
+      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0; state.unsavedIds = [];
       var gen = ++state.generation;
       post("started", {});
       await automationLoop(collectionId, speed, gen, { done: 0, cursor: "", ids: null, index: 0, more: true });
@@ -428,7 +430,7 @@
     unsaveSelected: async function (idsJson, speed) {
       if (state.running) return;
       var ids = JSON.parse(idsJson);
-      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0;
+      state.running = true; state.paused = false; state.cancelled = false; state.blocked = false; state.pending = null; state.cancelPosted = false; state.currentDone = 0; state.unsavedIds = [];
       var gen = ++state.generation;
       post("started", {});
       await visualLoop(ids, speed, gen, { done: 0, total: ids.length, index: 0 });
