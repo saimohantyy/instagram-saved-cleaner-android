@@ -1,6 +1,7 @@
-# Auto-release: every merge/push to main that touches the app builds a debug
-# APK on GitHub Actions and publishes it as a GitHub Release, so the APK in
-# Releases is always built by GitHub from the exact commit on main.
+# Auto-release: every merge/push to main that touches the app is tested and
+# built on GitHub Actions. A GitHub Release is published ONLY when the
+# version in app/build.gradle has been bumped (tag v<versionName> does not
+# exist yet), so merges without a bump never create build-suffix tags.
 #
 # Signing (important): a CI runner is ephemeral, so without a secret each run
 # generates a fresh debug keystore and the APK signature changes every
@@ -16,8 +17,10 @@
 # that the signature may differ from previous releases.
 #
 # Versioning: versionName/versionCode are read from app/build.gradle.
-# Tag is v<versionName> when free, otherwise v<versionName>-build.<run_number>
-# so repeated merges without a version bump still release instead of failing.
+# If tag v<versionName> already exists, tests/build still run but the
+# release step is skipped with a clear log line. Bump versionName and
+# versionCode in the PR to cut a release. Releases are stable (not
+# pre-release) and marked latest so the repo sidebar shows them.
 
 name: Auto release on main
 
@@ -101,15 +104,16 @@ jobs:
           fi
           TAG="v${VERSION_NAME}"
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            TAG="v${VERSION_NAME}-build.${GITHUB_RUN_NUMBER}"
-          fi
-          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            TAG="${TAG}.${GITHUB_RUN_ATTEMPT}"
+            SHOULD_RELEASE=false
+            echo "Tag ${TAG} already exists; version not bumped. Tests and build will run, release will be SKIPPED. Bump versionName/versionCode in app/build.gradle to cut a release."
+          else
+            SHOULD_RELEASE=true
+            echo "Tag ${TAG} is new; will release ${TAG} (versionName ${VERSION_NAME}, versionCode ${VERSION_CODE})"
           fi
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Releasing ${TAG} (versionName ${VERSION_NAME}, versionCode ${VERSION_CODE})"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
 
       - name: Unit tests
         run: $GRADLE testDebugUnitTest --stacktrace
@@ -122,6 +126,7 @@ jobs:
         run: $GRADLE assembleDebug --stacktrace
 
       - name: Package APK and checksum
+        if: steps.version.outputs.should_release == 'true'
         id: apk
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -137,6 +142,7 @@ jobs:
           echo "SHA-256: ${SHA256}"
 
       - name: Create GitHub Release
+        if: steps.version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -175,5 +181,13 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Instagram Saved Cleaner for Android ${TAG} (debug test build)" \
             --notes-file release-notes.md \
-            --prerelease
+            --latest
           echo "Released ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release skipped (version not bumped)
+        if: steps.version.outputs.should_release != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          echo "Release skipped: tag ${TAG} already exists. Bump versionName/versionCode in app/build.gradle and merge to main to publish a new release." >> "$GITHUB_STEP_SUMMARY"
+          echo "Release skipped: ${TAG} already released."
