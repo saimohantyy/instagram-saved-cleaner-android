@@ -19,7 +19,7 @@ sed 's/<manifest /<manifest package="dev.saimohanty.instagramsavedcleaner" /' \
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$AJAR" \
   --manifest "$OUT/AndroidManifest.xml" \
   -A "$ROOT/app/src/main/assets" --java "$OUT/gen" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 6 --version-name 0.1.5 \
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 7 --version-name 0.1.6 \
   "$OUT/res.zip"
 "$KOTLINC" -cp "$AJAR" -d "$OUT/classes" \
   "$ROOT"/app/src/main/java/dev/saimohanty/instagramsavedcleaner/*.kt \

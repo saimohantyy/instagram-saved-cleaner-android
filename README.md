@@ -62,6 +62,12 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
 
 ## Changelog
+- 0.1.6: signing secret corrected. The CI debug keystore secret had been
+  corrupted during setup, so each CI release was signed with a fresh
+  ephemeral key and could not install over the previous one. The secret
+  is now the project's stable debug keystore; future CI releases install
+  over this build and keep the Instagram login. One uninstall is needed
+  when upgrading from v0.1.4/v0.1.5 (ephemeral signers, now gone).
 - 0.1.5: login detection now uses session cookie presence (username/token
   scraping missed SPA logins, subtitle stayed "log in once" and collections
   never auto-loaded). Collections auto-load after login and on entering
