@@ -62,6 +62,13 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
 
 ## Changelog
+- 0.1.3: merged PR #1 code-review fixes. Release (minified) builds now
+  keep the EngineHost JavaScript bridge instead of stripping it. Reopening
+  the app during a background run restores live progress and the
+  paused/blocked Resume state instead of overwriting it. Thumbnail cache
+  is bounded by bytes (8 MB) with streams/connections closed. The
+  foreground service no longer restarts as a zombie after a process kill.
+  Dialog and external-link crash guards; gradlew is executable.
 - 0.1.2: robustness fix for mid-run timeouts / "Failed to fetch". The
   WebView is never paused during a run (pausing it when switching tabs
   throttled its timers and starved requests). Unsave timeout raised to
