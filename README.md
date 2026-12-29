@@ -62,6 +62,10 @@ Requires JDK 17 and Android SDK (platform 35, build-tools 35).
 GPL-3.0. See LICENSE. Forks that are distributed must stay open source.
 
 ## Changelog
+- 0.1.4: merged PR #2 auto-reload after login. After Instagram SPA login
+  completes, the WebView reloads once so the session is detected and
+  collections load automatically without a manual reload. CI now creates
+  a release only when the version is bumped (no build-suffix tags).
 - 0.1.3: merged PR #1 code-review fixes. Release (minified) builds now
   keep the EngineHost JavaScript bridge instead of stripping it. Reopening
   the app during a background run restores live progress and the

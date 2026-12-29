@@ -1,19 +1,21 @@
 # CI auto-release
 
 Every merge to `main` that touches the app (`app/**`, Gradle files, or the
-workflow itself) triggers `.github/workflows/release.yml`: unit tests run,
-a debug APK is built by GitHub Actions, and a GitHub Release is published
-with the APK attached. Docs-only pushes do not release. A manual run is
-available under Actions > "Auto release on main" > Run workflow.
+workflow itself) triggers `.github/workflows/release.yml`: unit tests run
+and a debug APK is built by GitHub Actions. A GitHub Release is published
+ONLY when the version has been bumped (see Versioning). Docs-only pushes
+do not trigger it. A manual run is available under Actions > "Auto release
+on main" > Run workflow, under the same version-bump rule.
 
 ## Versioning
 
-`versionName`/`versionCode` come from `app/build.gradle`. The release tag is
-`v<versionName>` if that tag is free, otherwise
-`v<versionName>-build.<run_number>`. So merging without a version bump still
-releases (as a build-suffixed pre-release) instead of failing on a duplicate
-tag. Bump `versionName`/`versionCode` in the PR when you want a clean
-versioned release.
+`versionName`/`versionCode` come from `app/build.gradle`. If tag
+`v<versionName>` does not exist yet, CI publishes that release as stable
+latest (not pre-release, so the repo sidebar shows it). If the tag already
+exists, tests and build still run but the release is skipped with a clear
+log line; no build-suffix tags are ever created. To cut a release, bump
+`versionName` and `versionCode` in the PR (and `tools/build-apk.sh` +
+README changelog) before merging.
 
 ## Signing secret (do this once)
 
@@ -74,12 +76,13 @@ it is the app's update identity until a real release keystore exists.
 
 ## Notes and risks
 
-- Every qualifying push to main publishes a public pre-release. That is the
-  point, but it means broken code merged to main becomes a public release;
-  unit tests gate the build, lint is non-blocking.
+- Every version-bumped merge to main publishes a public stable release.
+  Broken code merged with a bump becomes a public release; unit tests gate
+  the build, lint is non-blocking. Merges without a bump only test/build.
 - Builds depend on Google Maven/Maven Central availability; a 429/rate-limit
   fails the run and no release is created. Re-run the workflow from the
-  Actions tab; tag derivation is rerun-safe.
+  Actions tab; if the tag was already created by a partial run, bump the
+  version again instead of re-running.
 - `gradlew` in this repo is a stub and the wrapper jar has no Main-Class,
   so the workflow invokes `GradleWrapperMain` via classpath. Regenerating a
   standard wrapper (`gradle wrapper --gradle-version 8.7`) would let CI and
